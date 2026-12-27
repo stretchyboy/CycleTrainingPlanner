@@ -33,7 +33,10 @@ class Week():
         self.planWeek()
     
     def planWeek(self):
-        longCommutes = round(self.step/(self.plan.steps/self.plan.maxLongCommutes))
+        longCommutes = (
+            round(self.step / (self.plan.steps / self.plan.maxLongCommutes))
+            if self.plan.maxLongCommutes else 0
+        )
         distance = self.plan.currentWeeklyDistance + (self.step * self.plan.stepDistance) 
         if self.reduced:
             distance = distance * (self.plan.restPercentage / 100)
@@ -45,7 +48,7 @@ class Week():
             self.commute = 0
 
         self.distance = round(distance)
-        self.rides = self.plan.commutesPerWeek
+        self.rides = self.plan.commutesPerWeek if self.commuting else 0
 
         if(self.plan.week1Step == False and self.week == 1 ):
             self.commute = min(self.commute, self.distance)
@@ -59,14 +62,15 @@ class Week():
         #T = L + (L * X)
         #(T/ (1 + X)) = L
         
-        if self.reduced:
-            self.longRide = min(maxLongRide, max(nonCommuteDist, round(self.plan.currentLRDistance + (self.step * self.plan.defaultLRStep)* (self.plan.restPercentage / 100))))
-        else :
+        if not self.reduced or not self.commuting:
             balancedLongRide = math.ceil(nonCommuteDist/ (1+(self.plan.secondRidePercentageOfL/100)))
             potentialSecondRide = round(min(nonCommuteDist /2, nonCommuteDist - balancedLongRide , maxSecondRide))
             if(potentialSecondRide >= self.plan.minSecondRide):
                 self.secondRide = potentialSecondRide
-            
+
+        if self.reduced and self.secondRide == 0:
+            self.longRide = min(maxLongRide, max(nonCommuteDist, round(self.plan.currentLRDistance + (self.step * self.plan.defaultLRStep)* (self.plan.restPercentage / 100))))
+        else:
             self.longRide = round(min(maxLongRide, nonCommuteDist - self.secondRide))
         
         self.distance = max(self.distance, (self.commute + self.longRide))
@@ -80,6 +84,11 @@ class Week():
         
     @property
     def weekStart(self):
+        if self.plan.startDate is not None:
+            start = self.plan.startDate - datetime.timedelta(days=self.plan.startDate.weekday())
+            return datetime.datetime.combine(
+                start + datetime.timedelta(weeks=self.week - 1), datetime.time.min
+            )
         d = str(self.plan.targetYear)+"-W"+str(self.plan.startWeek + self.week-1)
         #return datetime.datetime.strptime(d + '-1', "%Y-W%W-%w")-delta
         return datetime.datetime.strptime(d + '-1', "%Y-W%W-%w")-delta
@@ -108,30 +117,44 @@ class Week():
         r += "]"
         return r
 
+    @property
+    def longRideAscent(self):
+        if self.plan.targetTotalAscent is None:
+            return None
+
+        ascent = (
+            (self.step / self.plan.steps)
+            * 1000
+            * self.longRide
+            * ((self.plan.ascentPercentage / 100) * self.plan.targetTotalAscent)
+            / (1000 * self.plan.targetDistance)
+        )
+        if self.reduced:
+            ascent *= self.plan.restPercentage / 100
+        return int(ascent)
+
     def getRequests(self):
 
         requests = []
         
-        goal_workout_asc_m = (self.step/self.plan.steps)* 1000 * self.longRide * ((self.plan.ascentPercentage/100) * self.plan.targetTotalAscent) / (1000 * self.plan.targetDistance)
-        if self.reduced : 
-            goal_workout_asc_m = goal_workout_asc_m * (self.plan.restPercentage / 100)
-        goal_workout_asc_m = int(goal_workout_asc_m)
-        #print("goal_workout_asc_m" , goal_workout_asc_m)
+        goal_workout_asc_m = self.longRideAscent
 
         monday= self.weekStart 
         friday= self.weekStart + datetime.timedelta(days=4)
 
         if(self.longRide > 0):
-            requests.append({
+            long_ride_request = {
                 "goal_name":            self.plan.planName +" : "+ self.name +" : Long Ride",
                 "goal_from_date":       friday.strftime("%d/%m/%Y"),#DD/MM/YYYY
                 "goal_to_date":         self.weekEnd.strftime("%d/%m/%Y"),#DD/MM/YYYY
                 "goal_workout_dist_km": self.longRide,
                 "goal_workout_count":   1,
-                "goal_workout_asc_m" : goal_workout_asc_m ,
                 "type_id":91557,
                 "submit":1
-            })
+            }
+            if goal_workout_asc_m is not None:
+                long_ride_request["goal_workout_asc_m"] = goal_workout_asc_m
+            requests.append(long_ride_request)
 
         if(self.secondRide > 0):
             requests.append({
@@ -181,6 +204,8 @@ class Plan():
     startWeek               = 1
     targetWeek              = 20
     targetYear              = 2022
+    startDate               = None
+    targetDate              = None
     restWeeks               = []
     restCycleWeeks          = 4
     restPercentage          = 50
@@ -340,6 +365,10 @@ class Plan():
 
     @property
     def totalWeeks(self):
+        if self.startDate is not None and self.targetDate is not None:
+            start = self.startDate - datetime.timedelta(days=self.startDate.weekday())
+            end = self.targetDate - datetime.timedelta(days=self.targetDate.weekday())
+            return (end - start).days // 7 + 1
         return (self.targetWeek - self.startWeek) + 1
 
     @property
@@ -384,7 +413,7 @@ class Plan():
     def plan(self):
         self.stepDistance = ((self.targetDistance * (self.targetWeekPercentage/100))- self.currentWeeklyDistance) / (self.steps)
         self.defaultLRStep = ((self.targetDistance * (self.targetRidePercentage/100))- self.currentLRDistance) / (self.steps)
-        print("self.steps", self.steps, "self.stepDistance", self.stepDistance)
+        # print("self.steps", self.steps, "self.stepDistance", self.stepDistance)
         for week in self.weeks:
             week.plan = self
         

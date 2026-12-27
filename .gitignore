@@ -128,6 +128,15 @@ ENV/
 env.bak/
 venv.bak/
 
+# Google authorization and BikeComputer backups
+credentials.json
+client_secret*.json
+token.json
+drive-token.json
+.streamlit/secrets.toml
+backup_routes.db
+backuped_sessions.db
+
 # Spyder project settings
 .spyderproject
 .spyproject

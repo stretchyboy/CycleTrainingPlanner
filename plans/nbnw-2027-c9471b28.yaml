@@ -1,0 +1,46 @@
+version: 1
+settings:
+  currentWeeklyDistance: 0.0
+  currentLRDistance: 0.0
+  targetWeekPercentage: 150.0
+  targetRidePercentage: 75.0
+  secondRidePercentageOfL: 50.0
+  minSecondRide: 15.0
+  week1Step: true
+  stepAfterRest: false
+  restCycleWeeks: 4
+  restPercentage: 50.0
+  plateauWeeks: 3
+  taperWeeks: 2
+  commutesPerWeek: 10
+  commutesPerRestWeek: 8
+  maxLongCommutes: 2
+  currentStandardCommute: 7.0
+  longCommute: 15.0
+  planName: NBNW 2027
+  start_date: '2026-12-28'
+  event_date: '2027-05-28'
+  restWeeks: []
+  nonCommuteWeeks:
+  - 1
+route:
+  name: 2 combined sessions
+  distance_km: 208.87556054687502
+  ascent_m: 1750.0
+  source: BikeComputer sessions backup
+  source_id: null
+  sessions:
+  - name: NBNW Day 1 2024 Part 2 (2024-05-25)
+    distance_km: 188.520296875
+    ascent_m: 1537.0
+    source: BikeComputer sessions backup
+    source_id: '380'
+    start_ms: 1716625543241
+    elapsed_ms: 46556349
+  - name: NBNW Day 1 2024 Part 1 (2024-05-25)
+    distance_km: 20.355263671875
+    ascent_m: 213.0
+    source: BikeComputer sessions backup
+    source_id: '379'
+    start_ms: 1716620498173
+    elapsed_ms: 5004815

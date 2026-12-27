@@ -1,0 +1,6 @@
+streamlit>=1.35
+gpxpy>=1.6
+google-auth>=2
+google-auth-oauthlib>=1
+google-api-python-client>=2
+PyYAML>=6

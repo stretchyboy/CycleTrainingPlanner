@@ -8,6 +8,7 @@ The planner calculates:
 - weekly distance
 - commuting distance
 - a long ride
+- a long-ride ascent target when route ascent is available
 - an optional second ride
 - rest, plateau, and taper weeks
 - weeks without commuting
@@ -16,6 +17,72 @@ The planner calculates:
 
 The core implementation is in
 [`cycle_training_planner/cycle_training_planner.py`](cycle_training_planner/cycle_training_planner.py).
+
+## Streamlit plan builder
+
+The Streamlit app uses the existing planner to create a plan for a route and
+event date. Choose a route or a recorded session from the BikeComputer backups
+in Google Drive, or upload a GPX route. The app supports multiple drafts and
+one active plan. Calendar sync and the ride progress dashboard are not
+implemented yet.
+
+With Python 3.10 or later:
+
+```bash
+python -m pip install -r streamlit-requirements.txt
+python -m streamlit run streamlit_app.py
+```
+
+For Google Drive access, enable the Drive API in a Google Cloud project and
+create a Desktop app OAuth client. Configure the consent screen and add your
+account as a test user if required. Keep its credentials JSON outside the
+repository. In the app, choose the JSON file and select **Refresh routes from
+Google Drive**. The first refresh opens a browser for read-only Drive consent.
+The selected credentials are held in memory; the app does not save the JSON.
+You do not need to choose the file again while a valid authorization token is
+available.
+The app searches for `backup_routes.db`, checks the latest matching file and
+caches a verified copy. Refresh again to check for newer data. Use **Search
+routes** to filter the route list by name, then select a matching route.
+Alternatively, choose **Google Drive sessions backup** and refresh
+`backuped_sessions.db`. Search by session name or date and select one or more
+recordings to use their combined distance and ascent as the target. Selections
+remain checked when searching or changing pages. Overlapping recordings are
+flagged but their distances are not deduplicated; ascent is incomplete if any
+selected session lacks it. The saved plan retains the selected session
+details. This uses session summaries, not GPS tracks.
+
+In the plan settings, **Use average from last 4 weeks** fills the current
+weekly distance from the cached sessions backup. It sums all recorded
+activities in the last 28 local calendar days, including today, and divides
+by four. Refresh the sessions backup first; the calculation does not
+deduplicate overlaps or filter activity types.
+
+The desktop OAuth flow opens a browser on the machine running Streamlit; a
+hosted deployment needs a different authentication setup. Cached backup data
+and the authorization token are stored under
+`$XDG_DATA_HOME/cycle-training-planner/`, or
+`~/.local/share/cycle-training-planner/` when `XDG_DATA_HOME` is unset.
+
+Saved plans are YAML configuration files under `plans/`. `plans/default.yaml`
+points to the active plan; the remaining plan files are drafts. Saving a
+draft from an active plan creates a copy. Plan settings and the selected route
+are saved, not the generated weekly output; regenerate a plan after editing
+its YAML. Set `CYCLE_PLANNER_PLANS_DIR` to use another directory.
+
+Other Python code can read the default configuration and calculate its weeks:
+
+```python
+from cycle_training_planner.plan_builder import build_plan
+from cycle_training_planner.storage import load_default_plan
+
+config = load_default_plan("plans")
+weeks = build_plan(config["settings"], config["route"])
+```
+
+These YAML files can be committed to Git, but they contain route names, dates
+and training settings. Review them before sharing. Backup files and
+credentials should not be committed.
 
 ## Using the Python API
 
@@ -74,8 +141,9 @@ The `Plan` class provides defaults and accepts these commonly used settings:
 | `planName` | Name used in VeloHero goal names |
 | `currentWeeklyDistance` | Starting total weekly distance |
 | `targetDistance` | Target event or ride distance |
-| `targetYear` | Year used to calculate ISO week dates |
-| `startWeek` / `targetWeek` | First and final ISO weeks in the plan |
+| `targetYear` | Year used by the legacy week-number date calculation |
+| `startWeek` / `targetWeek` | First and final Monday-based week numbers in the legacy API |
+| `startDate` / `targetDate` | Optional date-based bounds, including across years |
 | `targetWeekPercentage` | Target weekly distance as a percentage of `targetDistance` |
 | `targetRidePercentage` | Maximum long-ride distance as a percentage of `targetDistance` |
 | `secondRidePercentageOfL` | Maximum second ride as a percentage of the long ride |
@@ -85,7 +153,7 @@ The `Plan` class provides defaults and accepts these commonly used settings:
 | `restPercentage` | Distance percentage applied during rest weeks |
 | `plateauWeeks` | Number of plateau weeks before the taper |
 | `taperWeeks` | Number of taper weeks |
-| `taperPercentage` | Distance percentage applied during taper weeks |
+| `taperPercentage` | Defined but not used; taper weeks use `restPercentage` |
 | `stepAfterRest` | Continue progression after a rest week instead of pausing |
 | `week1Step` | Whether the first week starts as a progression step |
 | `commutesPerWeek` | Total commutes expected per week |
@@ -93,11 +161,12 @@ The `Plan` class provides defaults and accepts these commonly used settings:
 | `longCommute` | Distance of a long commute |
 | `maxLongCommutes` | Maximum number of long commutes per week |
 | `commutesPerRestWeek` | Commutes expected during rest weeks |
-| `nonCommuteWeeks` | Explicit list of week numbers with no commuting |
+| `nonCommuteWeeks` | Explicit no-commute weeks; a reduced week may split ride distance into a second ride when it meets `minSecondRide` |
 
 ## VeloHero goals
 
-A plan can generate the query parameters for VeloHero goal pages:
+VeloHero has closed. The legacy code can still generate its former goal URLs,
+but these are no longer a usable integration:
 
 ```python
 from cycle_training_planner.cycle_training_planner import Plan
@@ -163,7 +232,11 @@ line arguments.
 The [`exampledata/rides/`](exampledata/rides/) and
 [`exampledata/routes/`](exampledata/routes/) directories contain example
 cycling activity and route GPX files. They are reference data; the current
-planner implementation does not load them when calculating plans.
+planner can load a route GPX through the Streamlit app.
+
+For a privacy-focused overview of replacing VeloHero, importing GPX rides,
+adapting plans, tracking progress, and publishing calendar goals, see
+[Future Planning and Ride-Tracking Options](docs/future-options.md).
 
 ## Installation and development
 
@@ -178,6 +251,7 @@ python -m pip install -r requirements.txt
 Install test dependencies:
 
 ```bash
+python -m pip install -r streamlit-requirements.txt
 python -m pip install -r test-requirements.txt
 ```
 
@@ -191,22 +265,9 @@ python -m pytest -q
 
 The package is in a beta/refactoring state:
 
-- The package root in
-  [`cycle_training_planner/__init__.py`](cycle_training_planner/__init__.py)
-  does not currently export `Plan`.
-- The tests import `Plan` from the package root and therefore currently fail
-  during collection.
 - [`cycle_training_planner/__main__.py`](cycle_training_planner/__main__.py)
   contains an invalid `CycleTrainingPlanner` import and does not run as a
   module.
-- The GUI also imports `Plan` from the package root and needs the export or an
-  explicit implementation-module import.
 - `setup.py` declares a `cycle_training_planner:main` console entry point, but
   no `main()` function is currently implemented.
-
-Until those package entry points are repaired, use the direct implementation
-import:
-
-```python
-from cycle_training_planner.cycle_training_planner import Plan
-```
+- The older PySimpleGUI and standalone scripts are legacy interfaces.
