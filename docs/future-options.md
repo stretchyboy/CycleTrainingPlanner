@@ -165,6 +165,11 @@ metrics are available. The app should not invent data that is absent.
 
 ### Phase 4: Route prediction and guide
 
+The planner now provides an initial elapsed finish-time estimate for the
+selected route. It uses recent gradient-section speeds where available, a
+conservative fallback when those are stale or unavailable, and a planned stop
+allowance refined by completed Event rides.
+
 Default to the active plan's route, with the option to choose another. Use
 relevant past rides to estimate progress and arrival times, showing uncertainty
 and allowing for planned stops, including lunch. Produce a simple guide such

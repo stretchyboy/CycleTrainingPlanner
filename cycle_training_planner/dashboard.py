@@ -16,6 +16,7 @@ from .climbing import (
 )
 from .drive import calendar_service, drive_service, refresh_sessions_backup, tasks_service
 from .plan_builder import build_plan
+from .prediction import RECENT_DAYS, predict_elapsed_time
 from .progress import completed_target_keys, overlapping_rides, rides_from_backup, week_progress
 from .reporting import bikes_from_backup, weekly_history
 from .storage import load_plan
@@ -23,7 +24,7 @@ from .tasks import complete_tasks, planned_tasks, sync_tasks
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def _cached_climbing(path, backup_version, session_ids):
+def cached_climbing_sections(path, backup_version, session_ids):
     def version():
         stat = Path(path).stat()
         return stat.st_ino, stat.st_size, stat.st_mtime_ns, ANALYSIS_VERSION
@@ -34,6 +35,77 @@ def _cached_climbing(path, backup_version, session_ids):
     if version() != backup_version:
         raise ValueError("The sessions backup changed during analysis; run it again.")
     return sections
+
+
+def _format_duration(hours):
+    minutes = round(hours * 60)
+    return f"{minutes // 60} h {minutes % 60:02d} min"
+
+
+def show_event_prediction(route, backup, excluded_session_ids=()):
+    st.subheader("Estimated event finish time")
+    if not backup.is_file():
+        st.info("Refresh the sessions backup to estimate a finish time.")
+        return
+
+    try:
+        initial_stat = backup.stat()
+        rides = rides_from_backup(backup)
+        today = date.today()
+        cutoff = today - timedelta(days=RECENT_DAYS - 1)
+        excluded = set(excluded_session_ids)
+        session_ids = tuple(sorted({
+            ride.source_id for ride in rides
+            if ride.source_id not in excluded
+            and ride.start is not None
+            and ride.distance_km is not None
+            and ride.elapsed_ms is not None
+            and (ride.start.date() >= cutoff or ride.category.casefold() == "event")
+        }))
+        current_stat = backup.stat()
+        backup_version = (
+            initial_stat.st_ino, initial_stat.st_size, initial_stat.st_mtime_ns, ANALYSIS_VERSION,
+        )
+        current_version = (
+            current_stat.st_ino, current_stat.st_size, current_stat.st_mtime_ns, ANALYSIS_VERSION,
+        )
+        if current_version != backup_version:
+            raise ValueError("The sessions backup changed while loading prediction data; run it again.")
+        sections = cached_climbing_sections(str(backup), backup_version, session_ids) if session_ids else []
+    except ValueError as exc:
+        if "track fields needed for climbing analysis" in str(exc):
+            st.warning(f"GPS gradient data is unavailable; using a conservative ride-speed fallback. {exc}")
+            sections = []
+        else:
+            st.error(f"Could not load data for the finish-time estimate: {exc}")
+            return
+    except (OSError, sqlite3.Error) as exc:
+        st.error(f"Could not load data for the finish-time estimate: {exc}")
+        return
+
+    try:
+        prediction = predict_elapsed_time(
+            {"distance_km": route.distance_km, "ascent_m": route.ascent_m},
+            rides, sections, excluded_session_ids=excluded_session_ids,
+        )
+    except ValueError as exc:
+        st.error(f"Could not estimate an event finish time: {exc}")
+        return
+    if prediction is None:
+        st.info("There is not enough completed ride-speed data to estimate a finish time.")
+        return
+
+    moving_col, stops_col, elapsed_col = st.columns(3)
+    moving_col.metric("Estimated moving time", _format_duration(prediction.moving_hours))
+    stops_col.metric("Break and meal allowance", _format_duration(prediction.stop_hours))
+    elapsed_col.metric("Estimated elapsed time", _format_duration(prediction.elapsed_hours))
+    st.caption(
+        f"Approximate moving pace: {prediction.moving_speed_kph:.1f} km/h; "
+        f"{prediction.confidence.lower()} confidence. Speed basis: {prediction.speed_basis}. "
+        f"Stop basis: {prediction.stop_basis}."
+    )
+    for note in prediction.notes:
+        st.warning(note)
 
 
 def show_ride_reporting(rides, bikes, backup):
@@ -210,7 +282,7 @@ def show_ride_reporting(rides, bikes, backup):
             try:
                 stat = backup.stat()
                 with st.spinner("Analysing GPS tracks..."):
-                    sections = _cached_climbing(
+                    sections = cached_climbing_sections(
                         str(backup), (stat.st_ino, stat.st_size, stat.st_mtime_ns, ANALYSIS_VERSION),
                         tuple(sorted({ride.source_id for ride in matching})),
                     )

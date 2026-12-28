@@ -52,6 +52,18 @@ flagged but their distances are not deduplicated; ascent is incomplete if any
 selected session lacks it. The saved plan retains the selected session
 details. This uses session summaries, not GPS tracks.
 
+After choosing an event route, the planner shows an estimated elapsed finish
+time. It uses the lower-quartile speed from gradient sections in the last
+90 days, preferring rides with at least the route's total ascent per kilometre.
+With no recent gradient sections, it falls back to slower historical gradient
+or elapsed speeds and marks the estimate low confidence. Routes have total
+ascent but no full grade profile, so route difficulty is only an approximation.
+The stop allowance includes 5 minutes per estimated moving hour, 30 minutes
+for lunch from 100 km, and another 30 minutes for tea from 200 km. When at
+least three completed **Event** rides have sufficient GPS coverage, the
+allowance can increase to reflect their estimated stop time. Overlapping rides
+and the selected recording itself are excluded from the prediction.
+
 In the plan settings, **Use average from last 4 weeks** fills the current
 weekly distance from the cached sessions backup. It sums all recorded
 activities in the last 28 local calendar days, including today, and divides

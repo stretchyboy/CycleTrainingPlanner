@@ -13,7 +13,7 @@ from google.auth.exceptions import GoogleAuthError
 from googleapiclient.errors import HttpError
 
 from cycle_training_planner import Plan
-from cycle_training_planner.dashboard import show_dashboard
+from cycle_training_planner.dashboard import show_dashboard, show_event_prediction
 from cycle_training_planner.drive import drive_service, refresh_routes_backup, refresh_sessions_backup, tasks_service
 from cycle_training_planner.plan_builder import FRACTIONAL_SETTINGS, build_plan
 from cycle_training_planner.routes import (
@@ -298,6 +298,15 @@ with plan_tab:
         else:
             ascent_label = "not available"
         st.write(f"**{route.name}** · {route.distance_km:.1f} km · ascent: {ascent_label}")
+        excluded_session_ids = {
+            int(session.source_id) for session in selected_sessions
+            if session.source_id is not None and session.source_id.isdigit()
+        }
+        if route.source == "BikeComputer sessions backup" and route.source_id and route.source_id.isdigit():
+            excluded_session_ids.add(int(route.source_id))
+        show_event_prediction(
+            route, DATA_DIR / "backuped_sessions.db", excluded_session_ids,
+        )
 
     st.header("2. Plan settings")
     st.caption(
