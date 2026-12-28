@@ -198,6 +198,26 @@ def matching_efforts(reference, tracks):
     return results
 
 
+def rolling_medians(values, window=5, minimum=3):
+    return [
+        median(values[max(0, index - window + 1):index + 1]) if index + 1 >= minimum else None
+        for index in range(len(values))
+    ]
+
+
+def latest_standing(values):
+    """Summarise the last of some chronologically ordered speeds against the rest."""
+    if not values:
+        return None
+    latest = values[-1]
+    return {
+        "latest": latest,
+        "earlier_typical": median(values[:-1]) if len(values) > 1 else None,
+        "rank": 1 + sum(value > latest for value in values),
+        "best_index": max(range(len(values)), key=values.__getitem__),
+    }
+
+
 def similar_climbs(reference, tracks, matched_efforts):
     if reference.distance_m <= 0:
         return []

@@ -21,7 +21,10 @@ from .prediction import (
     DEFAULT_LUNCH_STOP_MINUTES, DEFAULT_SLOWDOWN_PERCENT, RECENT_DAYS, predict_elapsed_time,
 )
 from .progress import completed_target_keys, overlapping_rides, rides_from_backup, week_progress
-from .recurring_climbs import detect_climbs, matching_efforts, recorded_tracks, similar_climbs
+from .recurring_climbs import (
+    detect_climbs, latest_standing, matching_efforts, recorded_tracks, rolling_medians,
+    similar_climbs,
+)
 from .reporting import bikes_from_backup, weekly_history
 from .route_suggestions import (
     StartArea,
@@ -618,6 +621,74 @@ def show_ride_reporting(rides, bikes, backup):
         )
 
 
+def _show_climb_progress(rows, similar_rows):
+    st.markdown("#### Your progress")
+    measure = st.segmented_control(
+        "Measure", ["Speed (km/h)", "Climbing rate (m/h)"], default="Speed (km/h)",
+        key="climb_progress_measure",
+    ) or "Speed (km/h)"
+    include_similar = st.toggle(
+        "Include similar climbs", key="climb_progress_similar", disabled=not similar_rows,
+        help=(
+            "Adds climbs of similar length and gradient. Climbing rate (vertical metres per "
+            "hour) usually compares different hills more fairly than speed."
+        ),
+    )
+    plotted = [{**row, "Climb": "Same climb"} for row in rows]
+    if include_similar:
+        plotted += [{**row, "Climb": "Similar climb"} for row in similar_rows]
+    if not plotted:
+        st.info("There are no attempts to plot yet.")
+        return
+    plotted.sort(key=lambda row: row["Date and time"])
+    values = [row[measure] for row in plotted]
+    standing = latest_standing(values)
+    unit = "km/h" if measure == "Speed (km/h)" else "m/h"
+    digits = 1 if unit == "km/h" else 0
+    best = plotted[standing["best_index"]]
+
+    latest_col, best_col, rank_col = st.columns(3)
+    earlier = standing["earlier_typical"]
+    latest_col.metric(
+        f"Latest ({plotted[-1]['Date and time'][:10]})",
+        f"{standing['latest']:.{digits}f} {unit}",
+        delta=None if earlier is None else f"{standing['latest'] - earlier:+.{digits}f} {unit} vs typical",
+    )
+    best_col.metric(f"Best ({best['Date and time'][:10]})", f"{best[measure]:.{digits}f} {unit}")
+    rank_col.metric("Latest ranks", f"{standing['rank']} of {len(values)}")
+
+    chart_rows = [
+        {
+            "Date": row["Date and time"].replace(" ", "T"), "Value": row[measure],
+            "Trend": trend, "Climb": row["Climb"], "Ride": row["Ride"],
+        }
+        for row, trend in zip(plotted, rolling_medians(values))
+    ]
+    base = alt.Chart(alt.Data(values=chart_rows)).encode(x=alt.X("Date:T", title="Date"))
+    points = base.mark_point(filled=True, size=70).encode(
+        y=alt.Y("Value:Q", title=measure, scale=alt.Scale(zero=False)),
+        color=alt.Color("Climb:N", title=None),
+        shape=alt.Shape("Climb:N", title=None),
+        tooltip=[
+            alt.Tooltip("Date:T"), alt.Tooltip("Ride:N"), alt.Tooltip("Climb:N"),
+            alt.Tooltip("Value:Q", title=measure),
+        ],
+    )
+    trend_line = base.transform_filter("isValid(datum.Trend)").mark_line().encode(y="Trend:Q")
+    st.altair_chart(
+        points + trend_line,
+        alt=(
+            f"Climb {measure} by date; latest {standing['latest']:.{digits}f}, "
+            f"ranking {standing['rank']} of {len(values)}"
+        ),
+    )
+    st.caption(
+        "Higher is faster. The line is the typical (median) of the last five points. "
+        "Typical in the latest figure means the median of all earlier points. Stops, wind, "
+        "load and how hard you were trying all affect single attempts."
+    )
+
+
 def show_repeated_climbs(rides, backup):
     st.header("Compare climbs")
     st.caption(
@@ -662,7 +733,7 @@ def show_repeated_climbs(rides, backup):
             key=f"repeat_climb_candidate_{chosen_id}",
         )
         reference = climbs[chosen]
-        signature = ("similar-profiles", backup_version, chosen_id, reference.points[0].time_ms, reference.points[-1].time_ms)
+        signature = ("progress", backup_version, chosen_id, reference.points[0].time_ms, reference.points[-1].time_ms)
         if st.button("Find climb comparisons", key="find_climb_attempts"):
             with st.spinner("Comparing this climb with recorded GPS tracks..."):
                 history = cached_recorded_tracks(str(backup), backup_version, tuple(sorted(by_id)))
@@ -684,6 +755,7 @@ def show_repeated_climbs(rides, backup):
                     "Average gradient (%)": round(attempt.gain_m * 100 / attempt.distance_m, 1),
                     "Elapsed time": f"{seconds // 60}:{seconds % 60:02d}",
                     "Speed (km/h)": round(attempt.distance_m * 3600 / attempt.duration_ms, 1),
+                    "Climbing rate (m/h)": round(attempt.gain_m * 3_600_000 / attempt.duration_ms),
                 }
 
             st.session_state["repeat_climb_results"] = {
@@ -695,6 +767,7 @@ def show_repeated_climbs(rides, backup):
             }
         result = st.session_state.get("repeat_climb_results")
         if result and result["signature"] == signature:
+            _show_climb_progress(result["rows"], result["similar_rows"])
             st.markdown("#### Possible attempts on the same climb")
             if result["rows"]:
                 st.dataframe(

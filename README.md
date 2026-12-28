@@ -149,6 +149,12 @@ can appear separately. The start GPS kilometre sums valid track points and may
 exclude gaps. The first search over a large backup may take some time; track
 data is cached while the backup is unchanged.
 
+After a search, **Your progress** plots speed or climbing rate (vertical metres
+per hour) by date, with a line showing the median of the last five points. It
+also shows the latest attempt against the median of earlier ones, your best,
+and where the latest ranks. **Include similar climbs** adds those to the chart
+and figures; climbing rate is usually the fairer measure across different hills.
+
 ### Recent climbs
 
 The **Recent climbs** tab compares typical speed at different gradients over selected 28-, 84-

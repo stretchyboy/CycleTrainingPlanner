@@ -10,7 +10,8 @@ from cycle_training_planner.climbing import (
     climb_sections, climbing_chart_rows, compare_climbing, comparison_periods, gradient_band,
 )
 from cycle_training_planner.recurring_climbs import (
-    detect_climbs, matching_efforts, recorded_tracks, similar_climbs,
+    detect_climbs, latest_standing, matching_efforts, recorded_tracks, rolling_medians,
+    similar_climbs,
 )
 
 
@@ -228,6 +229,15 @@ def test_similar_climbs_compare_profile_separately_from_same_route(tmp_path):
     assert [climb.session_id for climb in similar_climbs(reference, tracks, attempts)] == [2]
 
 
+def test_climb_progress_compares_latest_with_earlier_attempts():
+    assert rolling_medians([10, 14, 12, 20, 8, 9], window=3) == [None, None, 12, 14, 12, 9]
+    assert latest_standing([10, 14, 12]) == {
+        "latest": 12, "earlier_typical": 12, "rank": 2, "best_index": 1,
+    }
+    assert latest_standing([10])["earlier_typical"] is None
+    assert latest_standing([]) is None
+
+
 def test_compare_climbs_shows_attempts_from_selected_ride_and_history(tmp_path, monkeypatch):
     data = tmp_path / "data" / "cycle-training-planner"
     data.mkdir(parents=True)
@@ -269,6 +279,11 @@ def test_compare_climbs_shows_attempts_from_selected_ride_and_history(tmp_path, 
     assert len(table.value) == 2
     similar = next(frame for frame in app.dataframe if frame.proto.alt.startswith("Other detected climbs"))
     assert list(similar.value["Ride"]) == ["Ride 3"]
+    assert app.get("vega_lite_chart")
+    assert next(item for item in app.metric if item.label == "Latest ranks").value.endswith("of 2")
+    app.toggle(key="climb_progress_similar").set_value(True).run()
+    assert not app.exception
+    assert next(item for item in app.metric if item.label == "Latest ranks").value.endswith("of 3")
 
 
 def test_climbing_comparison_in_recent_climbs_tab(tmp_path, monkeypatch):
