@@ -140,6 +140,8 @@ def profile_climbs(profile, distance_km):
             "length_km": climb.distance_m / 1000,
             "gain_m": climb.gain_m,
             "gradient": climb.gain_m * 100 / climb.distance_m,
+            "elevation_start": climb.points[0].elevation,
+            "elevation_end": climb.points[-1].elevation,
         }
         for climb in detect_climbs(0, [points])
         if climb.gain_m >= MIN_PROFILE_CLIMB_GAIN

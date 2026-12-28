@@ -1,10 +1,13 @@
 from datetime import datetime, time
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
 from cycle_training_planner.recurring_climbs import TrackPoint
 from cycle_training_planner.route_card import (
-    Timetable, card_faces, card_html, default_stops, event_features,
+    Timetable, badger_route_json, card_faces, card_html, default_stops, event_features,
 )
 from cycle_training_planner.route_card_settings import load_card_settings
 
@@ -76,6 +79,29 @@ def test_card_that_fits_uses_one_face_with_a_bigger_font():
     assert float(html.split("<section style='font-size:")[1].split("mm")[0]) > 3
 
 
+def test_badger_export_orders_all_features_and_uses_elapsed_pace():
+    stops = [{"km": 20, "label": "Lunch", "minutes": 30}]
+    timetable = Timetable(datetime(2027, 5, 1, 8), stops, 40, 20, 0, drink_breaks=False)
+    route = SimpleNamespace(name="Test", distance_km=40)
+    climbs = [
+        {"km": 30, "length_km": 0.5, "gain_m": 30, "gradient": 6},
+        {"km": 10, "length_km": 1.0, "gain_m": 50, "gradient": 5,
+         "elevation_start": 100, "elevation_end": 150},
+    ]
+    exported = json.loads(badger_route_json(route, timetable, climbs))["routes"][0]
+    assert exported["speeds"]["min"] == 16
+    assert [feature["type"] for feature in exported["features"]] == [
+        "start", "climb", "info", "climb", "end",
+    ]
+    assert exported["features"][1]["dist_end"] == 11
+    assert exported["features"][1]["elevation_start"] == 100
+    assert exported["features"][1]["elevation_end"] == 150
+    assert exported["features"][1]["gradient_max"] == "?"
+    assert "elevation_start" not in exported["features"][3]
+    assert exported["features"][2]["description"] == "30 min"
+    assert "points" not in exported
+
+
 def card_app(data_dir):
     from pathlib import Path
     from types import SimpleNamespace
@@ -87,7 +113,7 @@ def card_app(data_dir):
         {"route": {}, "settings": {
             "planName": "Event", "event_date": "2027-05-22", "lunchStopMinutes": 30, "slowdownPercent": 0,
         }},
-        SimpleNamespace(distance_km=120.0),
+        SimpleNamespace(name="Event", distance_km=120.0, ascent_m=None),
         SimpleNamespace(moving_speed_kph=15.0, speed_basis="recent sections"),
     )
 
@@ -104,3 +130,20 @@ def test_card_saves_start_and_stops_and_can_reset(tmp_path):
     app.button(key="reset_route_card").click().run()
     assert not app.exception
     assert not (tmp_path / "route-card-event.yaml").exists()
+
+
+def test_route_download_uses_compact_badger_json(tmp_path):
+    from cycle_training_planner import dashboard
+
+    with patch.object(dashboard.st, "download_button", wraps=dashboard.st.download_button) as download:
+        app = AppTest.from_function(card_app, args=(str(tmp_path),), default_timeout=30).run()
+    assert not app.exception
+    matches = [
+        call for call in download.call_args_list if call.args[0] == "Download route data (JSON)"
+    ]
+    assert len(matches) == 1
+    (download_call,) = matches
+    assert download_call.kwargs["file_name"] == "audax_routes.json"
+    data = download_call.args[1]
+    assert len(data.encode("utf-8")) < 1024
+    assert json.loads(data)["routes"][0]["features"][0]["type"] == "start"

@@ -89,8 +89,14 @@ Edit the start time, stops and controls, then select **Save and update card**
 (stored in the app data folder). Times use the estimate's moving pace, the
 listed stops and a five-minute drink break each hour. Download the HTML file,
 print at 100% (actual size), cut round it and, if it has two faces, fold down the
-middle. It does not
-know this year's route changes, control closing times or place names.
+middle. **Download route data (JSON)** produces a compact `audax_routes.json`
+for the audax-e-ink app: it contains the stops and climbs, but not their
+arrival times or the route line. Replacing a
+device's existing routes may leave old ride progress associated with the new
+route; back up the device's data first. The existing Badger app needs a
+navigation fix before this export can be relied on during a ride. Neither
+export nor the card accounts for route changes, control closing times or place
+names.
 
 For a route chosen from the BikeComputer routes backup, which has no heights,
 **Elevation profile** adds them from public SRTM terrain squares (AWS Terrain

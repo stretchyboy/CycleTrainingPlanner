@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 from html import escape
+import json
 from math import ceil
 
 from .prediction import _moving_hours
@@ -60,6 +61,8 @@ def event_features(tracks, sessions):
                         "length_km": climb.distance_m / 1000,
                         "gain_m": climb.gain_m,
                         "gradient": climb.gain_m * 100 / climb.distance_m,
+                        "elevation_start": climb.points[0].elevation,
+                        "elevation_end": climb.points[-1].elevation,
                     })
         offset_km += session["distance_km"]
     return stops, climbs
@@ -263,6 +266,39 @@ def card_html(title, distance_km, faces):
         _face(name, rows, distance_km, font, title_font, widths) for name, rows in zip(titles, faces)
     )
     return f"<style>{_STYLE}</style><div class='route-cards'>{sections}</div>"
+
+
+def badger_route_json(route, timetable, climbs):
+    """Export the feature format consumed by the Badger 2040 audax app."""
+    features = []
+    for stop in timetable.stops:
+        features.append({
+            "type": "info", "name": stop["label"] or "Stop", "dist": round(stop["km"], 3),
+            "description": f"{stop['minutes']} min",
+        })
+    for index, climb in enumerate(sorted(climbs, key=lambda item: item["km"]), 1):
+        feature = {
+            "type": "climb", "name": f"Climb {index}",
+            "dist_start": round(climb["km"], 3),
+            "dist_end": round(climb["km"] + climb["length_km"], 3),
+        }
+        if "elevation_start" in climb and "elevation_end" in climb:
+            feature.update({
+                "elevation_start": round(climb["elevation_start"], 1),
+                "elevation_end": round(climb["elevation_end"], 1),
+                "gradient_max": "?",
+            })
+        features.append(feature)
+    features.sort(key=lambda feature: feature.get("dist", feature.get("dist_start")))
+    features.insert(0, {"type": "start", "name": "Start", "dist": 0})
+    features.append({"type": "end", "name": "Finish", "dist": route.distance_km})
+    elapsed_hours = (timetable.arrival(route.distance_km) - timetable.start).total_seconds() / 3600
+    return json.dumps({
+        "routes": [{
+            "name": route.name, "length": route.distance_km,
+            "speeds": {"min": route.distance_km / elapsed_hours}, "features": features,
+        }],
+    }, separators=(",", ":"), ensure_ascii=True)
 
 
 def printable_document(card):

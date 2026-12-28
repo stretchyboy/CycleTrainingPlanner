@@ -37,7 +37,7 @@ from .route_suggestions import (
     suggest_routes,
 )
 from .route_card import (
-    FACE_ROWS, Timetable, card_faces, card_html, default_stops, event_features,
+    FACE_ROWS, Timetable, badger_route_json, card_faces, card_html, default_stops, event_features,
     printable_document, turn_stop,
 )
 from .route_card_settings import load_card_settings, save_card_settings
@@ -675,6 +675,12 @@ def _show_route_card(data_dir, plan_id, payload, route, prediction, route_climbs
     st.download_button(
         "Download printable card", printable_document(card), file_name="route-card.html",
         mime="text/html", icon=":material/print:",
+    )
+    st.download_button(
+        "Download route data (JSON)",
+        badger_route_json(route, timetable, climbs),
+        file_name="audax_routes.json", mime="application/json", icon=":material/data_object:",
+        help="Compact audax-e-ink format; includes stops and climbs but not the route trace.",
     )
     st.caption(
         "Open the file in a browser and print at 100% (actual size). Cut round the outer edge"
