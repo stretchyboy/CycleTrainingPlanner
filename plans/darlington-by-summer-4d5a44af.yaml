@@ -1,0 +1,39 @@
+version: 1
+settings:
+  currentWeeklyDistance: 23.5
+  currentLRDistance: 0.0
+  targetWeekPercentage: 133.0
+  targetRidePercentage: 60.0
+  ascentPercentage: 150.0
+  secondRidePercentageOfL: 50.0
+  minSecondRide: 15.0
+  week1Step: false
+  stepAfterRest: false
+  restCycleWeeks: 4
+  restPercentage: 50.0
+  plateauWeeks: 3
+  taperWeeks: 2
+  preEventDistance: 60.0
+  lunchStopMinutes: 60
+  slowdownPercent: 1.0
+  commutesPerWeek: 10
+  commutesPerRestWeek: 8
+  maxLongCommutes: 2
+  currentStandardCommute: 7.0
+  longCommute: 15.0
+  planName: Darlington By Summer
+  start_date: '2026-12-28'
+  event_date: '2027-07-31'
+  restWeeks: []
+  nonCommuteWeeks:
+  - 1
+  - 8
+  - 14
+  - 15
+  - 23
+route:
+  name: To Darlington
+  distance_km: 157.023193359375
+  ascent_m: 517.0
+  source: BikeComputer routes backup
+  source_id: '134'
