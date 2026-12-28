@@ -32,8 +32,14 @@ def planned_tasks(plan_id, plan_name, weeks):
             ]
             if kind == "long" and week["long_ride_ascent_m"] is not None:
                 notes.append(f"Ascent target: {week['long_ride_ascent_m']} m")
+            if kind == "second" and week.get("second_ride_ascent_m") is not None:
+                notes.append(f"Ascent target: {week['second_ride_ascent_m']} m")
             if kind == "weekly" and week.get("weekly_ascent_target_m") is not None:
-                notes.append(f"Weekly ascent target: {week['weekly_ascent_target_m']} m")
+                notes.append(
+                    f"Weekly ascent target (sum of non-commute tasks): "
+                    f"{week['weekly_ascent_target_m']} m"
+                )
+                notes.append("Commutes are excluded from the climb target and progress.")
             if kind == "weekly" and week["other_riding_km"] > 0:
                 notes.append(
                     f"Unassigned weekly distance: {week['other_riding_km']:g} km "
@@ -66,11 +72,11 @@ def planned_tasks(plan_id, plan_name, weeks):
                 "Short, hard climbing repeats: ride to the climb, repeat the ascent and descent, then ride home.",
             ]
             if hill_repeat_ascent is not None and hill_repeat_ascent > 0:
-                notes.append(f"Remaining weekly ascent target: {hill_repeat_ascent} m")
+                notes.append(f"Ascent target: {hill_repeat_ascent} m")
             elif week.get("weekly_ascent_target_m") is None:
                 notes.append("No numeric climb target is available because route ascent is unavailable.")
             elif hill_repeat_ascent == 0:
-                notes.append("No additional ascent target remains after the long-ride ascent target.")
+                notes.append("No ascent target is assigned to this Hill Repeat task.")
             if hill_repeat_distance > 0:
                 notes.append(
                     f"Unassigned weekly distance: {hill_repeat_distance:g} km "

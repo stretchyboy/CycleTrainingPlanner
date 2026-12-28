@@ -128,9 +128,9 @@ with plan_tab:
     with st.expander("Sync active plan to Google Tasks"):
         st.caption(
             "Creates or updates weekly total, long-ride, second-ride, commute and Hill Repeat targets "
-            "in the Cycle Training task list. Hill Repeats target remaining ascent; unassigned weekly "
-            "distance is context, not a required session distance. Tasks appear on the last day of "
-            "each window. Completion is not changed."
+            "in the Cycle Training task list. Each non-commute ride task has its own ascent target; "
+            "unassigned weekly distance is context, not a required Hill Repeat distance. Tasks appear "
+            "on the last day of each window. Completion is not changed."
         )
         active_plan_id = next((row[0] for row in plans if row[2] == "active"), None)
         if st.button("Sync active plan to Google Tasks", disabled=active_plan_id is None):
@@ -382,7 +382,9 @@ with plan_tab:
                 settings["currentLRDistance"] = number("Current long ride distance (km)", "currentLRDistance")
                 settings["targetWeekPercentage"] = number("Target week (% of event distance)", "targetWeekPercentage")
                 settings["targetRidePercentage"] = number("Maximum long ride (% of event distance)", "targetRidePercentage")
-                settings["ascentPercentage"] = number("Climb target (% of event route ascent)", "ascentPercentage")
+                settings["ascentPercentage"] = number(
+                    "Climb target (% of each task's route-based ascent)", "ascentPercentage"
+                )
             with right:
                 settings["secondRidePercentageOfL"] = number("Second ride (% of long ride)", "secondRidePercentageOfL")
                 settings["minSecondRide"] = number("Minimum second ride (km)", "minSecondRide")
@@ -449,20 +451,27 @@ with plan_tab:
         )
         st.dataframe(
             pending["weeks"],
+            alt="Weekly training plan with distances, commutes, and per-ride ascent targets.",
             hide_index=True,
             column_order=(
                 "week", "start", "end", "distance_km", "commute_km",
                 "long_commute_count", "long_ride_km", "long_ride_ascent_m",
-                "weekly_ascent_target_m", "hill_repeat_ascent_m",
-                "second_ride_km", "other_riding_km", "reduced",
+                "second_ride_km", "second_ride_ascent_m",
+                "hill_repeat_ascent_m", "weekly_ascent_target_m",
+                "other_riding_km", "reduced",
             ),
             column_config={
                 "long_commute_count": "Long commutes",
                 "other_riding_km": "Other riding (km)",
+                "second_ride_ascent_m": st.column_config.NumberColumn(
+                    "Second ride ascent (m)",
+                    format="%.0f",
+                    help="Second-ride ascent target, scaled by the configured climb target percentage.",
+                ),
                 "weekly_ascent_target_m": st.column_config.NumberColumn(
                     "Weekly ascent target (m)",
                     format="%.0f",
-                    help="Route ascent per kilometre multiplied by planned weekly distance and the climb target percentage.",
+                    help="Sum of the Long Ride, Second Ride, and Hill Repeat ascent targets.",
                 ),
                 "long_ride_ascent_m": st.column_config.NumberColumn(
                     "Long ride ascent (m)",
@@ -472,14 +481,15 @@ with plan_tab:
                 "hill_repeat_ascent_m": st.column_config.NumberColumn(
                     "Hill Repeat ascent (m)",
                     format="%.0f",
-                    help="Weekly ascent target remaining after the long-ride ascent target.",
+                    help="Hill Repeat ascent target, scaled by the configured climb target percentage.",
                 ),
             },
         )
         st.caption(
-            "Weekly ascent uses the event route's ascent per kilometre. Hill Repeats fill the ascent "
-            "gap after the long-ride target; unassigned distance is context only. Commutes and second "
-            "rides do not have individual ascent targets."
+            "Each non-commute riding task gets an ascent target from its own planned distance and "
+            "the event route's ascent per kilometre, scaled by the climb target percentage. Weekly "
+            "ascent is the sum of those targets; commutes are assumed flat. Unassigned distance is "
+            "context only for Hill Repeats."
         )
         active_plan = next((row for row in plans if row[2] == "active"), None)
         replacing = active_plan and active_plan[0] != pending["plan_id"]

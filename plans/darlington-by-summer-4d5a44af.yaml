@@ -4,6 +4,7 @@ settings:
   currentLRDistance: 0.0
   targetWeekPercentage: 133.0
   targetRidePercentage: 60.0
+  ascentPercentage: 150.0
   secondRidePercentageOfL: 50.0
   minSecondRide: 15.0
   week1Step: false
@@ -30,8 +31,8 @@ settings:
   - 30
   - 31
 route:
-  name: Darlington.gpx
-  distance_km: 181.3853327705611
-  ascent_m: 1171.1999999999962
-  source: GPX upload
-  source_id: null
+  name: To Darlington
+  distance_km: 157.023193359375
+  ascent_m: 517.0
+  source: BikeComputer routes backup
+  source_id: '134'

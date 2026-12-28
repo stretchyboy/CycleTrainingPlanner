@@ -8,8 +8,8 @@ The planner calculates:
 - weekly distance
 - commuting distance
 - a long ride
-- a configurable weekly climb target based on route ascent per kilometre,
-  with remaining ascent assigned to Hill Repeat tasks
+- a configurable weekly climb target based on route ascent per kilometre and
+  the planned distances of non-commute riding tasks
 - an optional second ride
 - rest, plateau, and taper weeks
 - weeks without commuting
@@ -161,11 +161,12 @@ Google Tasks list named `Cycle Training`. After saving an active plan, open
 permission to manage Tasks, using the same JSON selected in **Google connection**.
 Weekly totals, long rides, second rides, commutes, and Hill Repeats appear on
 the final day of their window. The configurable climb percentage (default
-150%) scales both the event-route-based weekly ascent target and long-ride
-ascent target. Hill Repeat tasks target the weekly ascent remaining after the
-long-ride target; unassigned weekly distance is shown as context, not as a
-required distance for the short session. Weekly climb tasks complete when
-recorded weekly ascent meets the target.
+150%) is applied to each non-commute task's planned distance using the event
+route's ascent per kilometre. Long Ride, Second Ride, and Hill Repeat tasks
+show their own ascent targets; the weekly target is their sum. Commutes are
+assumed flat and excluded. Unassigned weekly distance is context for Hill
+Repeats, not a required distance for the short session. Weekly climb tasks
+complete when recorded non-commute ascent meets the target.
 
 Sync is manual and affects only the active plan. Repeating it updates existing
 app-managed tasks while preserving completion status. Tasks edited in Google
@@ -239,7 +240,11 @@ for week in p.weeks:
 | `rides` | Planned ride count |
 | `commute` | Distance assigned to commuting |
 | `longRide` | Main non-commute ride distance |
+| `longRideAscent` | Climb target for the long-ride task |
 | `secondRide` | Optional additional ride distance |
+| `secondRideAscent` | Climb target for the second-ride task |
+| `hillRepeatAscent` | Climb target for unassigned non-commute riding |
+| `weeklyAscentTarget` | Sum of the climb targets for all non-commute riding tasks |
 | `reduced` | Whether it is a rest or taper week |
 | `commuting` | Whether commuting is included in this week |
 
@@ -257,7 +262,7 @@ The `Plan` class provides defaults and accepts these commonly used settings:
 | `startDate` / `targetDate` | Optional date-based bounds, including across years |
 | `targetWeekPercentage` | Target weekly distance as a percentage of `targetDistance` |
 | `targetRidePercentage` | Maximum long-ride distance as a percentage of `targetDistance` |
-| `ascentPercentage` | Climb target percentage applied to weekly route-profile ascent and long-ride ascent; defaults to 150 |
+| `ascentPercentage` | Climb target percentage applied to each non-commute riding task's route-profile ascent; defaults to 150 |
 | `secondRidePercentageOfL` | Maximum second ride as a percentage of the long ride |
 | `minSecondRide` | Minimum distance required to add a second ride |
 | `restCycleWeeks` | Number of weeks between automatic rest weeks |
@@ -281,8 +286,11 @@ other riding, and the normal commute is added when commuting resumes. Later
 no-commute weeks retain the planned weekly distance; the first such week after
 a commuting week pauses progression. Distance not allocated to commuting or
 the long and second rides is shown as unassigned weekly distance. If ascent
-data is available, a Hill Repeat task covers the remaining climb target; its
-short-session distance is not forced to equal the weekly distance remainder.
+data is available, each non-commute riding task gets an ascent target based on
+its own planned distance, and the weekly target is their sum. Commuting is
+assumed flat and excluded from both the target and recorded climb progress.
+The Hill Repeat's short-session distance is not forced to equal the remaining
+weekly distance.
 
 ## VeloHero goals
 

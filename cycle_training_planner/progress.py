@@ -93,8 +93,9 @@ def week_progress(weeks, rides, today=None):
         long_rides = [ride for ride in members if ride.category.casefold() in ("long ride", "event") and ride.distance_km is not None]
         training = [ride for ride in members if ride.category.casefold() == "training" and ride.distance_km is not None]
         total = sum((Decimal(str(ride.distance_km)) for ride in members if ride.distance_km is not None), Decimal(0))
+        climbing_rides = [ride for ride in members if ride.category.casefold() != "commuting"]
         total_ascent = sum(
-            (Decimal(str(ride.ascent_m)) for ride in members if ride.ascent_m is not None),
+            (Decimal(str(ride.ascent_m)) for ride in climbing_rides if ride.ascent_m is not None),
             Decimal(0),
         )
         commute_total = sum((Decimal(str(ride.distance_km)) for ride in commutes), Decimal(0))
@@ -126,7 +127,8 @@ def week_progress(weeks, rides, today=None):
         results.append({
             "week": week, "rides": members, "total_km": float(total), "commute_km": float(commute_total),
             "total_ascent_m": float(total_ascent),
-            "known_ascent_rides": sum(ride.ascent_m is not None for ride in members),
+            "known_ascent_rides": sum(ride.ascent_m is not None for ride in climbing_rides),
+            "climb_eligible_rides": len(climbing_rides),
             "normal_commutes": len(normal_commutes), "long_commutes": len(long_commutes),
             "long_ride_km": longest, "long_ride_ascent_m": longest_ascent, "second_ride_km": second, "met": met,
             "incomplete": incomplete, "overlaps": overlaps, "unplaced": unplaced,

@@ -70,7 +70,17 @@ def test_plan_includes_long_ride_ascent_target(settings, route):
     settings["commutesPerRestWeek"] = 0
     weeks = build_plan(settings, route)
     assert any(week["long_ride_ascent_m"] > 0 for week in weeks)
-    assert weeks[-1]["long_ride_ascent_m"] < weeks[-2]["long_ride_ascent_m"]
+    assert all(
+        week["long_ride_ascent_m"]
+        == int(
+            week["long_ride_km"]
+            * route["ascent_m"]
+            / route["distance_km"]
+            * settings["ascentPercentage"]
+            / 100
+        )
+        for week in weeks
+    )
     assert all(week["weekly_ascent_target_m"] is not None for week in weeks)
     assert all(week["hill_repeat_ascent_m"] >= 0 for week in weeks)
 
@@ -81,20 +91,27 @@ def test_plan_includes_long_ride_ascent_target(settings, route):
     assert all(week["hill_repeat_ascent_m"] is None for week in weeks)
 
 
-def test_climb_target_percentage_applies_to_week_and_long_ride(settings, route):
-    settings["commutesPerWeek"] = 0
-    settings["commutesPerRestWeek"] = 0
+def test_climb_target_percentage_applies_to_each_task_and_sums_week(settings, route):
     settings["ascentPercentage"] = 100
     baseline = build_plan(settings, route)
     settings["ascentPercentage"] = 150
     increased = build_plan(settings, route)
 
     for week in increased:
-        expected_weekly_ascent = int(week["distance_km"] * 500 / 100 * 1.5)
-        assert week["weekly_ascent_target_m"] == expected_weekly_ascent
-        assert week["hill_repeat_ascent_m"] == max(
-            0, expected_weekly_ascent - (week["long_ride_ascent_m"] or 0)
+        expected_long_ride_ascent = int(week["long_ride_km"] * 500 / 100 * 1.5)
+        expected_second_ride_ascent = int(week["second_ride_km"] * 500 / 100 * 1.5)
+        expected_hill_repeat_ascent = int(week["other_riding_km"] * 500 / 100 * 1.5)
+        expected_weekly_ascent = (
+            expected_long_ride_ascent + expected_second_ride_ascent + expected_hill_repeat_ascent
         )
+        assert week["long_ride_ascent_m"] == expected_long_ride_ascent
+        assert week["second_ride_ascent_m"] == expected_second_ride_ascent
+        assert week["hill_repeat_ascent_m"] == expected_hill_repeat_ascent
+        assert week["weekly_ascent_target_m"] == expected_weekly_ascent
+    assert increased[-2]["commute_km"] > 0
+    assert increased[-2]["weekly_ascent_target_m"] < int(
+        increased[-2]["distance_km"] * 500 / 100 * 1.5
+    )
     assert increased[-2]["long_ride_ascent_m"] > baseline[-2]["long_ride_ascent_m"]
 
 
@@ -462,6 +479,7 @@ def test_hill_repeat_tasks_show_climb_target_and_context_distance(task_weeks):
         {
             **task_weeks[0],
             "week": 1,
+            "second_ride_ascent_m": 100,
             "weekly_ascent_target_m": 1200,
             "hill_repeat_ascent_m": 600,
             "other_riding_km": 70,
@@ -496,11 +514,14 @@ def test_hill_repeat_tasks_show_climb_target_and_context_distance(task_weeks):
 
     first = targets["plan.yaml|2027-01-04|hill_repeat"]
     assert first["title"] == "Week 1: Hill Repeat"
-    assert "Remaining weekly ascent target: 600 m" in first["notes"]
+    assert "Ascent target: 600 m" in first["notes"]
     assert "Unassigned weekly distance: 70 km" in first["notes"]
     assert "context only" in first["notes"]
     assert "Distance target:" not in first["notes"]
-    assert "Weekly ascent target: 1200 m" in targets["plan.yaml|2027-01-04|weekly"]["notes"]
+    assert "Weekly ascent target (sum of non-commute tasks): 1200 m" in targets[
+        "plan.yaml|2027-01-04|weekly"
+    ]["notes"]
+    assert "Ascent target: 100 m" in targets["plan.yaml|2027-01-04|second"]["notes"]
     assert "plan.yaml|2027-01-11|hill_repeat" in targets
     assert "plan.yaml|2027-01-18|hill_repeat" in targets
     assert "plan.yaml|2027-01-25|hill_repeat" not in targets
@@ -955,15 +976,22 @@ def test_streamlit_generates_and_saves_default_plan(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("CYCLE_PLANNER_PLANS_DIR", str(tmp_path / "plans"))
     app = AppTest.from_file(str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30).run()
-    climb_input = next(field for field in app.number_input if field.label == "Climb target (% of event route ascent)")
+    climb_input = next(
+        field for field in app.number_input
+        if field.label == "Climb target (% of each task's route-based ascent)"
+    )
     assert climb_input.value == 150
     next(button for button in app.button if button.label == "Generate plan").click().run()
     assert not app.exception
     assert not app.error
     assert any("Target ascent: 500 m" in item.value for item in app.markdown)
     assert {
-        "long_ride_ascent_m", "weekly_ascent_target_m", "hill_repeat_ascent_m",
+        "long_ride_ascent_m", "second_ride_ascent_m",
+        "weekly_ascent_target_m", "hill_repeat_ascent_m",
     }.issubset(app.dataframe[0].value.columns)
+    assert app.dataframe[0].proto.alt == (
+        "Weekly training plan with distances, commutes, and per-ride ascent targets."
+    )
     displayed = app.dataframe[0].proto.column_order
     assert "long_commute_count" in displayed
     assert not {"standard_commute_count", "standard_commute_km", "long_commute_km"} & set(displayed)
@@ -975,7 +1003,10 @@ def test_streamlit_generates_and_saves_default_plan(tmp_path, monkeypatch):
     app.run()
     next(button for button in app.button if button.label == "Load for editing").click().run()
     next(field for field in app.number_input if field.label == "Current weekly distance (km)").set_value(80.5)
-    next(field for field in app.number_input if field.label == "Climb target (% of event route ascent)").set_value(175)
+    next(
+        field for field in app.number_input
+        if field.label == "Climb target (% of each task's route-based ascent)"
+    ).set_value(175)
     next(button for button in app.button if button.label == "Generate plan").click().run()
     assert not app.exception
     next(button for button in app.button if button.label == "Save draft").click().run()
@@ -1004,6 +1035,7 @@ def test_streamlit_shows_unavailable_ascent_for_route_without_elevation(tmp_path
     assert not app.error
     assert any("Target ascent: not available" in item.value for item in app.markdown)
     assert app.dataframe[0].value["long_ride_ascent_m"].isna().all()
+    assert app.dataframe[0].value["second_ride_ascent_m"].isna().all()
     assert app.dataframe[0].value["weekly_ascent_target_m"].isna().all()
     assert app.dataframe[0].value["hill_repeat_ascent_m"].isna().all()
 
@@ -1064,6 +1096,20 @@ def test_daily_progress_threshold_and_ambiguous_rides_block_completion(task_week
 
 def test_hill_repeat_completes_when_recorded_weekly_ascent_meets_target(task_weeks):
     task_weeks[0].update(weekly_ascent_target_m=1000, hill_repeat_ascent_m=500)
+    commute = Ride(
+        2, "Commute", "Commuting",
+        datetime(2027, 1, 6, 8).astimezone(), 3_600_000, 10, 1000,
+    )
+    training_below_target = Ride(
+        3, "Hill repeats", "Training",
+        datetime(2027, 1, 6, 10).astimezone(), 3_600_000, 30, 999,
+    )
+    commute_progress = week_progress(
+        task_weeks, [commute, training_below_target], date(2027, 1, 10)
+    )
+    assert commute_progress[0]["total_ascent_m"] == 999
+    assert "hill_repeat" not in commute_progress[0]["met"]
+
     ride = Ride(
         1, "Hill repeats", "Training",
         datetime(2027, 1, 6, 18).astimezone(), 3_600_000, 30, 1000,

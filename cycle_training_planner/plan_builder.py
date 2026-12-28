@@ -73,6 +73,7 @@ def build_plan(settings, route):
             "long_commute_km": plan.longCommute,
             "long_ride_km": week.longRide,
             "long_ride_ascent_m": week.longRideAscent,
+            "second_ride_ascent_m": week.secondRideAscent,
             "weekly_ascent_target_m": week.weeklyAscentTarget,
             "hill_repeat_ascent_m": week.hillRepeatAscent,
             "second_ride_km": week.secondRide,

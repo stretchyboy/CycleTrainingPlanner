@@ -77,8 +77,8 @@ class TestPlanner():
 
         assert week.secondRide == 0
 
-    @pytest.mark.parametrize(("reduced", "expected"), [(False, 220), (True, 110)])
-    def test_long_ride_ascent_is_shared_with_goal_request(self, reduced, expected):
+    @pytest.mark.parametrize(("reduced", "expected"), [(False, 440), (True, 440)])
+    def test_long_ride_ascent_uses_the_weekly_ride_target(self, reduced, expected):
         p = Plan()
         p._weeks = []
         p._steps = 4

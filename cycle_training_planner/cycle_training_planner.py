@@ -136,41 +136,40 @@ class Week():
         r += "]"
         return r
 
-    @property
-    def longRideAscent(self):
-        if self.plan.targetTotalAscent is None:
-            return None
-
-        ascent = (
-            (self.step / self.plan.steps)
-            * 1000
-            * self.longRide
-            * ((self.plan.ascentPercentage / 100) * self.plan.targetTotalAscent)
-            / (1000 * self.plan.targetDistance)
-        )
-        if self.reduced:
-            ascent *= self.plan.restPercentage / 100
-        return int(ascent)
-
-    @property
-    def weeklyAscentTarget(self):
+    def _ascentTargetForDistance(self, distance):
         if self.plan.targetTotalAscent is None:
             return None
 
         return int(
-            self.distance
+            distance
             * self.plan.targetTotalAscent
             / self.plan.targetDistance
             * (self.plan.ascentPercentage / 100)
         )
 
     @property
+    def longRideAscent(self):
+        return self._ascentTargetForDistance(self.longRide)
+
+    @property
+    def secondRideAscent(self):
+        return self._ascentTargetForDistance(self.secondRide)
+
+    @property
     def hillRepeatAscent(self):
-        weekly_target = self.weeklyAscentTarget
-        if weekly_target is None:
+        return self._ascentTargetForDistance(self.otherRiding)
+
+    @property
+    def weeklyAscentTarget(self):
+        task_targets = (
+            self.longRideAscent,
+            self.secondRideAscent,
+            self.hillRepeatAscent,
+        )
+        if any(target is None for target in task_targets):
             return None
 
-        return max(0, weekly_target - (self.longRideAscent or 0))
+        return sum(target for target in task_targets if target is not None)
 
     def getRequests(self):
 

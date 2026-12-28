@@ -403,11 +403,15 @@ def show_dashboard(data_dir, plans_dir, plans, credentials_json):
             ascent_target = week.get("weekly_ascent_target_m")
             if ascent_target is None:
                 st.caption("Weekly ascent target is unavailable because route ascent is not available.")
+            elif current["climb_eligible_rides"]:
+                st.caption(
+                    f"Recorded non-commute ascent: {current['total_ascent_m']:,.0f} / "
+                    f"{ascent_target:,.0f} m; ascent recorded for "
+                    f"{current['known_ascent_rides']}/{current['climb_eligible_rides']} rides."
+                )
             elif current["rides"]:
                 st.caption(
-                    f"Recorded weekly ascent: {current['total_ascent_m']:,.0f} / "
-                    f"{ascent_target:,.0f} m; ascent recorded for "
-                    f"{current['known_ascent_rides']}/{len(current['rides'])} rides."
+                    f"Weekly ascent target: {ascent_target:,.0f} m; no non-commute rides recorded yet."
                 )
             else:
                 st.caption(f"Weekly ascent target: {ascent_target:,.0f} m; no rides recorded yet.")
@@ -416,7 +420,7 @@ def show_dashboard(data_dir, plans_dir, plans, credentials_json):
             st.caption(
                 f"Longest ride ascent: {f'{ascent:g} m' if ascent is not None else 'unavailable'}; "
                 f"target: {f'{target_ascent:g} m' if target_ascent is not None else 'unavailable'}. "
-                "The Hill Repeat task is met when recorded weekly ascent reaches its target."
+                "Commutes are excluded from the weekly climb target and progress."
             )
         else:
             st.info("Today is outside the active plan.")
