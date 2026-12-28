@@ -78,6 +78,31 @@ hourly short stops are added. Event rides can inform speed estimates but do
 not increase the planned stop allowance. Overlapping rides and the selected
 recording itself are excluded from the prediction.
 
+Below the estimate, **Route card** makes a portrait, credit-card sized card in
+route order. It uses one side if everything fits, otherwise two matching faces:
+turn it over at lunch, or choose another stop. The text is as large as fits. Each
+line shows km done, km to go, what is there (a stop, or a climb's length and
+gradient) and when to expect it. The biggest climbs fill the space left by the
+stops. For a route built from sessions, stops of four minutes or more and climbs of at
+least 40 m come from the recordings; lunch and tea are added or lengthened.
+Edit the start time, stops and controls, then select **Save and update card**
+(stored in the app data folder). Times use the estimate's moving pace, the
+listed stops and a five-minute drink break each hour. Download the HTML file,
+print at 100% (actual size), cut round it and, if it has two faces, fold down the
+middle. It does not
+know this year's route changes, control closing times or place names.
+
+For a route chosen from the BikeComputer routes backup, which has no heights,
+**Elevation profile** adds them from public SRTM terrain squares (AWS Terrain
+Tiles). **Download terrain heights** requests only the one-degree square names
+and keeps the files in the app data folder. Heights are smoothed to remove
+spikes from trees and buildings, so the total climbing can differ from the route
+planner's and short, sharp ramps are approximate. The page lists climbs of at
+least 25 m and adds them to the route card. The estimate then rides each 200 m at
+your upper-quartile speed for its gradient over the last 90 days (outlier rides
+removed), instead of matching whole rides by total ascent. Without recent rides
+it falls back to a cautious pace from older ones.
+
 In the plan settings, **Use average from last 4 weeks** fills the current
 weekly distance from the cached sessions backup. It sums all recorded
 activities in the last 28 local calendar days, including today, and divides

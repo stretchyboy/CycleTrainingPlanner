@@ -149,6 +149,7 @@ def predict_elapsed_time(
     excluded_session_ids=(),
     lunch_stop_minutes=DEFAULT_LUNCH_STOP_MINUTES,
     slowdown_percent=DEFAULT_SLOWDOWN_PERCENT,
+    profile_speed_kph=None,
 ):
     distance_km = route.get("distance_km")
     ascent_m = route.get("ascent_m")
@@ -202,8 +203,9 @@ def predict_elapsed_time(
     ]
     route_ascent_per_km = ascent_m / distance_km if ascent_m is not None else None
     notes = [
-        "The route has no full grade profile, so training rides are matched by distance and "
-        "ascent when close, otherwise by total ascent per kilometre."
+        "This estimate uses only the route's distance and total ascent, not where the hills are. "
+        "Training rides are matched by distance and ascent when close, otherwise by total "
+        "ascent per kilometre."
     ]
     used_recent_sections = bool(recent_section_ids)
 
@@ -266,6 +268,19 @@ def predict_elapsed_time(
     moving_speed = _quantile(candidate_speeds, speed_quantile)
     if moving_speed is None or moving_speed <= 0:
         return None
+    if profile_speed_kph and section_ids:
+        # Riding the actual hills replaces matching whole rides by total ascent.
+        moving_speed = profile_speed_kph
+        matched_route_difficulty = True
+        speed_candidates = recent_section_ids or all_section_ids
+        pace = (
+            f"your upper-quartile gradient speeds from the last {RECENT_DAYS} days"
+            if used_recent_sections else "cautious gradient speeds from older rides"
+        )
+        speed_basis = f"hill by hill along the route at {pace}"
+        notes = [] if used_recent_sections else [
+            "No usable gradient sections were recorded in the last 90 days; a slower historical pace is used."
+        ]
 
     moving_hours = _moving_hours(distance_km, moving_speed, slowdown_percent)
     if slowdown_percent and distance_km > SLOWDOWN_START_KM:

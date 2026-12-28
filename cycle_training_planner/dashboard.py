@@ -2,10 +2,11 @@ import json
 import sqlite3
 import webbrowser
 from dataclasses import asdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 import altair as alt
+import pandas as pd
 import pydeck as pdk
 import streamlit as st
 import yaml
@@ -34,6 +35,15 @@ from .route_suggestions import (
     route_start_points_from_backup,
     session_start_points_from_backup,
     suggest_routes,
+)
+from .route_card import (
+    FACE_ROWS, Timetable, card_faces, card_html, default_stops, event_features,
+    printable_document, turn_stop,
+)
+from .route_card_settings import load_card_settings, save_card_settings
+from .route_profile import (
+    band_speeds, build_profile, download_tiles, hilly_speed_kph, needed_tiles, profile_climbs,
+    route_points, total_ascent,
 )
 from .routes import Route, routes_from_backup, sessions_from_backup
 from .saved_climbs import load_saved_climbs, remove_climb, save_climb
@@ -416,6 +426,7 @@ def show_event_prediction(
     excluded_session_ids=(),
     lunch_stop_minutes=DEFAULT_LUNCH_STOP_MINUTES,
     slowdown_percent=DEFAULT_SLOWDOWN_PERCENT,
+    profile_speed_kph=None,
 ):
     st.subheader("Estimated event finish time")
     if not backup.is_file():
@@ -442,6 +453,7 @@ def show_event_prediction(
             excluded_session_ids=excluded_session_ids,
             lunch_stop_minutes=lunch_stop_minutes,
             slowdown_percent=slowdown_percent,
+            profile_speed_kph=profile_speed_kph,
         )
     except ValueError as exc:
         st.error(f"Could not estimate an event finish time: {exc}")
@@ -461,6 +473,215 @@ def show_event_prediction(
     )
     for note in prediction.notes:
         st.warning(note)
+    return prediction
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def cached_route_profile(points, terrain_dir, terrain_version):
+    return build_profile(points, terrain_dir)
+
+
+def _show_route_profile(data_dir, route, excluded_session_ids):
+    """Show the planned route's hills; return its climbs and hill-by-hill pace."""
+    routes_backup = data_dir / "backup_routes.db"
+    sessions_backup = data_dir / "backuped_sessions.db"
+    terrain_dir = data_dir / "terrain"
+    st.subheader("Elevation profile")
+    try:
+        points = route_points(routes_backup, route.source_id) if routes_backup.is_file() else []
+        if len(points) < 2:
+            st.info("Refresh the routes backup to see this route's hills.")
+            return [], None
+        tiles = needed_tiles(points)
+        missing = [name for name in tiles if not (terrain_dir / f"{name}.hgt.gz").is_file()]
+        if missing:
+            download = st.empty()
+            with download.container():
+                st.caption(
+                    "The routes backup has no heights. Download public terrain squares (about "
+                    f"{len(missing) * 10} MB, kept on this computer) to add them. Only the square "
+                    "names are requested, not your route."
+                )
+                clicked = st.button("Download terrain heights", icon=":material/terrain:")
+            if not clicked:
+                return [], None
+            with st.spinner("Downloading terrain heights..."):
+                download_tiles(missing, terrain_dir)
+            download.empty()
+        profile = cached_route_profile(
+            tuple(points), str(terrain_dir),
+            tuple((terrain_dir / f"{name}.hgt.gz").stat().st_mtime_ns for name in tiles),
+        )
+        speed = None
+        if sessions_backup.is_file():
+            rides = rides_from_backup(sessions_backup)
+            sections, _ = _prediction_sections(sessions_backup, rides, excluded_session_ids)
+            cutoff = date.today() - timedelta(days=RECENT_DAYS - 1)
+            recent_ids = {
+                ride.source_id for ride in rides
+                if ride.start is not None and ride.start.date() >= cutoff
+            }
+            recent = [section for section in sections if section[0] in recent_ids]
+            speed = hilly_speed_kph(
+                profile, band_speeds(recent) if recent else band_speeds(sections, 0.10),
+            )
+    except (OSError, EOFError, ValueError, sqlite3.Error) as exc:
+        st.error(f"Could not build the elevation profile: {exc}")
+        return [], None
+
+    if abs(profile[-1][0] / 1000 - route.distance_km) > route.distance_km * 0.05:
+        st.warning("The route in the backup no longer matches the plan's distance. Choose it again.")
+        return [], None
+    heights = [height for _, height, _ in profile]
+    step = max(1, len(profile) // 1500)
+    st.altair_chart(
+        alt.Chart(pd.DataFrame(
+            [{"km": metres / 1000, "Height (m)": height} for metres, height, _ in profile[::step]]
+        )).mark_area().encode(
+            x=alt.X("km:Q", title="Distance (km)"),
+            y=alt.Y("Height (m):Q"),
+            tooltip=[alt.Tooltip("km:Q", format=".1f"), alt.Tooltip("Height (m):Q", format=".0f")],
+        ),
+        width="stretch",
+        alt=(
+            f"Route height between {min(heights):.0f} and {max(heights):.0f} metres over "
+            f"{route.distance_km:.0f} km."
+        ),
+    )
+    planner = f" (the route planner says {route.ascent_m:.0f} m)" if route.ascent_m else ""
+    st.caption(
+        f"Terrain heights add up to {total_ascent(heights):.0f} m of climbing{planner}. They follow "
+        "the ground, so bridges, cuttings and short sharp ramps may be wrong."
+    )
+    climbs = profile_climbs(profile, route.distance_km)
+    if climbs:
+        st.dataframe(
+            pd.DataFrame([
+                {"At km": climb["km"], "Length (km)": climb["length_km"],
+                 "Climb (m)": climb["gain_m"], "Gradient (%)": climb["gradient"]}
+                for climb in climbs
+            ]),
+            hide_index=True,
+            column_config={
+                name: st.column_config.NumberColumn(format="%.0f" if name == "Climb (m)" else "%.1f")
+                for name in ("At km", "Length (km)", "Climb (m)", "Gradient (%)")
+            },
+            alt="Climbs on the route with where they start, length, height gained and gradient.",
+        )
+    return climbs, speed
+
+
+def _show_route_card(data_dir, plan_id, payload, route, prediction, route_climbs=()):
+    st.subheader("Route card")
+    st.caption(
+        "Portrait, credit-card sized: one side if everything fits, otherwise two matching faces "
+        "turned over at lunch or another stop. "
+        "Each line shows km done, km to go, what is there and when to expect it. "
+        "Times use the pace above, the stops below and a 5-minute drink break each "
+        "hour, so the finish can differ from the estimate above."
+    )
+    backup = data_dir / "backuped_sessions.db"
+    settings_path = data_dir / f"route-card-{Path(plan_id).stem}.yaml"
+    sessions = payload["route"].get("sessions", [])
+    try:
+        recorded, climbs, missing = [], list(route_climbs), 0
+        if sessions:
+            stat = backup.stat()
+            ids = tuple(sorted(int(item["source_id"]) for item in sessions))
+            with st.spinner("Reading stops and climbs from the recorded rides..."):
+                tracks = cached_recorded_tracks(
+                    str(backup), (stat.st_ino, stat.st_size, stat.st_mtime_ns), ids,
+                )
+                recorded, climbs = event_features(tracks, sessions)
+            missing = sum(session_id not in tracks for session_id in ids)
+        saved = load_card_settings(settings_path)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        st.error(f"Could not prepare the route card: {exc}")
+        return
+    if not sessions:
+        st.info(
+            "This route has no recorded rides, so add stops by hand."
+            + (" Climbs come from the elevation profile." if route_climbs else "")
+        )
+    elif missing:
+        st.warning(f"{missing} of this route's rides have no GPS track in the backup.")
+
+    if saved:
+        start_time, stops, turn_km = saved
+    else:
+        starts = [item["start_ms"] for item in sessions if item["start_ms"]]
+        first = datetime.fromtimestamp(min(starts) / 1000) if starts else None
+        start_time = first.time().replace(minute=first.minute // 15 * 15, second=0, microsecond=0) if first else time(8)
+        stops = default_stops(recorded, route.distance_km, payload["settings"]["lunchStopMinutes"])
+        turn_km = None
+    stops = sorted(stops, key=lambda stop: stop["km"])
+    revision = st.session_state.get("route_card_revision", 0)
+    with st.form("route_card_form"):
+        chosen_start = st.time_input("Start time", start_time, key=f"route_card_start_{plan_id}_{revision}")
+        turn = turn_stop(stops, route.distance_km, turn_km)
+        turn_choice = st.selectbox(
+            "Turn the card over at", range(len(stops)),
+            index=stops.index(turn) if turn else None,
+            format_func=lambda index: f"{stops[index]['label']} (km {stops[index]['km']:.0f})",
+            key=f"route_card_turn_{plan_id}_{revision}",
+        )
+        edited = st.data_editor(
+            pd.DataFrame(stops, columns=["km", "label", "minutes"]),
+            num_rows="dynamic", hide_index=True, key=f"route_card_stops_{plan_id}_{revision}",
+            column_config={
+                "km": st.column_config.NumberColumn(
+                    "At km", min_value=0.0, max_value=float(route.distance_km), required=True, format="%.1f",
+                ),
+                "label": st.column_config.TextColumn("Stop or control", max_chars=40),
+                "minutes": st.column_config.NumberColumn("Minutes", min_value=0, step=1, default=5),
+            },
+            alt="Editable list of stops and controls with their distance and length.",
+        )
+        submitted = st.form_submit_button("Save and update card", icon=":material/save:")
+    if submitted:
+        rows = [
+            {
+                "km": float(row["km"]),
+                "label": str(row["label"]).strip() if pd.notna(row["label"]) else "Stop",
+                "minutes": int(row["minutes"]) if pd.notna(row["minutes"]) else 0,
+            }
+            for row in edited.to_dict("records") if pd.notna(row["km"])
+        ]
+        save_card_settings(
+            settings_path, chosen_start, rows,
+            stops[turn_choice]["km"] if turn_choice is not None else None,
+        )
+        st.session_state["route_card_revision"] = revision + 1
+        st.rerun()
+    if saved and st.button("Reset to recorded stops", key="reset_route_card"):
+        settings_path.unlink(missing_ok=True)
+        st.session_state["route_card_revision"] = revision + 1
+        st.rerun()
+
+    event_date = date.fromisoformat(payload["settings"]["event_date"])
+    timetable = Timetable(
+        datetime.combine(event_date, start_time), stops, route.distance_km,
+        prediction.moving_speed_kph, payload["settings"]["slowdownPercent"],
+        drink_breaks="elapsed speed" not in prediction.speed_basis,
+    )
+    faces = card_faces(timetable, climbs, turn_km)
+    if any(len(face) > FACE_ROWS for face in faces):
+        st.warning(
+            "There are too many stops for one face, so its last rows are cut off. "
+            "Remove some or turn the card over at a different stop."
+        )
+    card = card_html(f"{payload['settings']['planName']} · {event_date:%d %b %Y}", route.distance_km, faces)
+    st.html(card)
+    st.download_button(
+        "Download printable card", printable_document(card), file_name="route-card.html",
+        mime="text/html", icon=":material/print:",
+    )
+    st.caption(
+        "Open the file in a browser and print at 100% (actual size). Cut round the outer edge"
+        f"{' and fold down the middle' if len(faces) > 1 else ''}. Distances are from "
+        f"{'the recorded rides' if sessions else 'the planned route'}, so check them against any "
+        "route sheet."
+    )
 
 
 def show_ride_reporting(rides, bikes, backup):
@@ -1302,13 +1523,22 @@ def show_target_event_page(data_dir, plans_dir, plans):
         f"Using the active plan {plan_name}: {route.name} · {route.distance_km:.1f} km · "
         f"{ascent_text} · event date {event_date}."
     )
-    show_event_prediction(
-        route,
-        data_dir / "backuped_sessions.db",
-        excluded_session_ids,
-        lunch_stop_minutes,
-        slowdown_percent,
-    )
+    # The profile sets the pace, so it is built first but shown below the estimate.
+    estimate_area = st.container()
+    climbs, speed = [], None
+    if route.source == "BikeComputer routes backup" and route.source_id:
+        climbs, speed = _show_route_profile(data_dir, route, excluded_session_ids)
+    with estimate_area:
+        prediction = show_event_prediction(
+            route,
+            data_dir / "backuped_sessions.db",
+            excluded_session_ids,
+            lunch_stop_minutes,
+            slowdown_percent,
+            speed,
+        )
+    if prediction is not None:
+        _show_route_card(data_dir, active_id, payload, route, prediction, climbs)
 
 
 def show_recent_climbs_page(data_dir):
