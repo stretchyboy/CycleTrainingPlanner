@@ -21,8 +21,8 @@ The core implementation is in
 
 ## Streamlit app
 
-The app separates work into **Recent rides**, **Recent climbs**, **Suggest a
-ride**, **Target event**, and **Training plan** tabs. Ride refresh, review,
+The app separates work into **Recent rides**, **Recent climbs**, **Compare
+climbs**, **Suggest a ride**, **Target event**, and **Training plan** tabs. Ride refresh, review,
 Calendar sync and completion of met Google Tasks stay with Recent rides;
 active-plan task sync stays with Training plan. Create a plan for an event
 route or date in Training plan. Choose a route or recorded session from the
@@ -64,6 +64,9 @@ at least the route's total ascent per kilometre. With no recent gradient
 sections, it falls back to slower historical gradient or elapsed speeds and
 marks the estimate low confidence. Routes have total ascent but no full grade
 profile, so route difficulty is only an approximation.
+The estimate also slows the moving speed on long rides: 1.5% for every 10 km
+after 100 km, up to 20% in total. The rate is configurable per saved plan (0 turns
+it off). It is a cautious allowance rather than a rate measured from rides.
 The stop allowance includes a discrete five-minute stop at each whole
 moving-hour point, except within 15 minutes of the finish or shortly before
 and during a meal stop. Rides of 100 km or more include a lunch stop around
@@ -129,9 +132,9 @@ Missing values and overlapping recordings are reported rather than silently
 treated as complete data. A week without matching recordings does not prove
 there was no activity.
 
-### Recent climbs
+### Compare climbs
 
-**Compare a climb** finds climb candidates in a selected ride and searches
+The **Compare climbs** tab finds climb candidates in a selected ride and searches
 the local sessions backup. Choose a ride and candidate, then select **Find
 climb comparisons**. Results separate possible attempts on the same GPS path
 (including the selected attempt and repeats within a ride) from other detected
@@ -146,7 +149,9 @@ can appear separately. The start GPS kilometre sums valid track points and may
 exclude gaps. The first search over a large backup may take some time; track
 data is cached while the backup is unchanged.
 
-The tab compares typical speed at different gradients over selected 28-, 84-
+### Recent climbs
+
+The **Recent climbs** tab compares typical speed at different gradients over selected 28-, 84-
 or 365-day periods. Choose consecutive
 periods, the same time in previous years, summer periods centered on July 1
 for each available year, or any combination. Every period uses the selected
@@ -336,6 +341,7 @@ The `Plan` class provides defaults and accepts these commonly used settings:
 | `plateauWeeks` | Number of plateau weeks before the taper |
 | `taperWeeks` | Number of taper weeks |
 | `taperPercentage` | Defined but not used; taper weeks use `restPercentage` |
+| `preEventDistance` | Most riding in the 7 days before the event, 60 km by default. Because plans are weekly, each of the last two weeks is limited to it, and a week over it gets no long ride |
 | `stepAfterRest` | Continue progression after a rest week instead of pausing |
 | `week1Step` | Whether the first week starts as a progression step |
 | `commutesPerWeek` | Total commutes expected per week |

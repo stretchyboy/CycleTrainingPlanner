@@ -1,5 +1,6 @@
 import sqlite3
 from datetime import date, datetime, time, timedelta
+from math import log
 from pathlib import Path
 
 import pytest
@@ -46,6 +47,26 @@ def test_prediction_uses_recent_conservative_speed_matched_by_ascent_and_planned
     assert estimate.confidence == "Low"
 
 
+def test_long_rides_slow_down_after_100_km_up_to_a_limit():
+    today = date(2026, 12, 28)
+    rides = [ride(1, "Training", 5, 100, 1000, 6, today)]
+
+    def moving_hours(distance, **options):
+        return predict_elapsed_time(
+            {"distance_km": distance, "ascent_m": distance * 10}, rides, samples(1, 20),
+            today=today,
+            now=datetime.combine(today + timedelta(days=1), time.min).astimezone(),
+            **options,
+        ).moving_hours
+
+    assert moving_hours(100) == 5
+    assert moving_hours(200, slowdown_percent=0) == 10
+    # Speed falls steadily to 85% at 200 km.
+    assert moving_hours(200) == pytest.approx(5 - log(0.85) / 0.0015 / 20)
+    # Beyond the 20% limit each extra 100 km takes a constant time.
+    assert moving_hours(500) - moving_hours(400) == pytest.approx(100 / 16)
+
+
 def test_lunch_stop_duration_is_configurable_and_later_meal_stays_30_minutes():
     today = date(2026, 12, 28)
     rides = [ride(1, "Training", 5, 100, 1000, 6, today)]
@@ -55,6 +76,7 @@ def test_lunch_stop_duration_is_configurable_and_later_meal_stays_30_minutes():
         today=today,
         now=datetime.combine(today + timedelta(days=1), time.min).astimezone(),
         lunch_stop_minutes=60,
+        slowdown_percent=0,
     )
 
     assert estimate.stop_hours == pytest.approx((60 + 30 + 30) / 60)
@@ -133,6 +155,7 @@ def test_event_stop_history_does_not_change_the_planned_break_allowance():
     estimate = predict_elapsed_time(
         {"distance_km": 200, "ascent_m": 2000}, rides, sections,
         today=today, now=datetime.combine(today + timedelta(days=1), time.min).astimezone(),
+        slowdown_percent=0,
     )
 
     assert estimate.moving_hours == 10

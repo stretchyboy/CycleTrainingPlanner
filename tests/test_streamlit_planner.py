@@ -50,7 +50,7 @@ def settings():
     result.update(
         planName="Test event", start_date="2026-12-21", event_date="2027-01-17",
         restCycleWeeks=100, taperWeeks=1, plateauWeeks=0, maxLongCommutes=0,
-        lunchStopMinutes=30,
+        lunchStopMinutes=30, preEventDistance=1000, slowdownPercent=1.5,
     )
     return result
 
@@ -98,7 +98,24 @@ def test_plan_includes_long_ride_ascent_target(settings, route):
     assert all(week["hill_repeat_ascent_m"] is None for week in weeks)
 
 
+def test_riding_before_event_is_capped(settings, route):
+    route["distance_km"] = 200.0
+    uncapped = build_plan(settings, route)
+    weeks = build_plan({**settings, "preEventDistance": 60}, route)
+
+    assert weeks[:-2] == uncapped[:-2]
+    assert uncapped[-2]["long_ride_km"] > 60
+    for week in weeks[-2:]:
+        assert week["distance_km"] <= 60
+        assert week["long_ride_km"] == 0
+        assert week["distance_km"] == (
+            week["commute_km"] + week["second_ride_km"] + week["other_riding_km"]
+        )
+    assert weeks[-1]["second_ride_km"] == 0
+
+
 def test_climb_target_percentage_applies_to_each_task_and_sums_week(settings, route):
+    settings["preEventDistance"] = 1000
     settings["ascentPercentage"] = 100
     baseline = build_plan(settings, route)
     settings["ascentPercentage"] = 150

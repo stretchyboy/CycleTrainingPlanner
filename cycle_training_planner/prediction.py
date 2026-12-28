@@ -1,7 +1,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from math import floor, isfinite
+from math import floor, isfinite, log1p
 
 from .progress import overlapping_rides
 
@@ -9,6 +9,23 @@ from .progress import overlapping_rides
 RECENT_DAYS = 90
 DEFAULT_LUNCH_STOP_MINUTES = 30
 LATER_MEAL_STOP_MINUTES = 30
+SLOWDOWN_START_KM = 100
+DEFAULT_SLOWDOWN_PERCENT = 1.5
+MAX_SLOWDOWN_PERCENT = 20
+
+
+def _moving_hours(distance_km, speed_kph, slowdown_percent):
+    rate = slowdown_percent / 1000  # fraction of speed lost per km
+    if rate == 0 or distance_km <= SLOWDOWN_START_KM:
+        return distance_km / speed_kph
+    maximum = MAX_SLOWDOWN_PERCENT / 100
+    ramp_km = min(distance_km - SLOWDOWN_START_KM, maximum / rate)
+    steady_km = distance_km - SLOWDOWN_START_KM - ramp_km
+    return (
+        SLOWDOWN_START_KM
+        - log1p(-rate * ramp_km) / rate
+        + steady_km / (1 - maximum)
+    ) / speed_kph
 
 
 @dataclass(frozen=True)
@@ -78,6 +95,7 @@ def _planned_stop_allowance(
     moving_speed_kph,
     elapsed_speed_includes_stops,
     lunch_stop_minutes,
+    slowdown_percent,
 ):
     meal_stops = []
     if distance_km >= 100 and lunch_stop_minutes:
@@ -91,10 +109,13 @@ def _planned_stop_allowance(
         final_break_hour = floor(moving_hours - 0.25)
         meal_windows = [
             (
-                distance / moving_speed_kph - 0.5,
-                distance / moving_speed_kph + minutes / 60,
+                arrival - 0.5,
+                arrival + minutes / 60,
             )
-            for distance, minutes, _ in meal_stops
+            for arrival, minutes in (
+                (_moving_hours(distance, moving_speed_kph, slowdown_percent), minutes)
+                for distance, minutes, _ in meal_stops
+            )
         ]
         short_break_count = sum(
             not any(start <= hour <= end for start, end in meal_windows)
@@ -127,6 +148,7 @@ def predict_elapsed_time(
     now=None,
     excluded_session_ids=(),
     lunch_stop_minutes=DEFAULT_LUNCH_STOP_MINUTES,
+    slowdown_percent=DEFAULT_SLOWDOWN_PERCENT,
 ):
     distance_km = route.get("distance_km")
     ascent_m = route.get("ascent_m")
@@ -138,6 +160,8 @@ def predict_elapsed_time(
         raise ValueError("The route ascent must be a non-negative number or unavailable.")
     if type(lunch_stop_minutes) is not int or lunch_stop_minutes < 0:
         raise ValueError("The lunch stop length must be a non-negative whole number of minutes.")
+    if not isfinite(slowdown_percent) or slowdown_percent < 0:
+        raise ValueError("The long-ride slowdown must be a non-negative percentage.")
 
     today = today or date.today()
     now = now or datetime.now().astimezone()
@@ -243,13 +267,21 @@ def predict_elapsed_time(
     if moving_speed is None or moving_speed <= 0:
         return None
 
-    moving_hours = distance_km / moving_speed
+    moving_hours = _moving_hours(distance_km, moving_speed, slowdown_percent)
+    if slowdown_percent and distance_km > SLOWDOWN_START_KM:
+        extra_minutes = round((moving_hours - distance_km / moving_speed) * 60)
+        notes.append(
+            f"Includes about {extra_minutes} minutes for slowing down: {slowdown_percent:g}% "
+            f"per 10 km after {SLOWDOWN_START_KM} km, up to {MAX_SLOWDOWN_PERCENT}%. This is "
+            "an adjustable cautious allowance, not a measured rate."
+        )
     stop_hours, stop_basis = _planned_stop_allowance(
         distance_km,
         moving_hours,
         moving_speed,
         not bool(section_ids),
         lunch_stop_minutes,
+        slowdown_percent,
     )
     if not section_ids:
         notes.append(

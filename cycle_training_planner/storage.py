@@ -9,8 +9,8 @@ from pathlib import Path
 import yaml
 
 from .cycle_training_planner import DEFAULT_ASCENT_PERCENTAGE
-from .plan_builder import FRACTIONAL_SETTINGS
-from .prediction import DEFAULT_LUNCH_STOP_MINUTES
+from .plan_builder import DEFAULT_PRE_EVENT_DISTANCE, FRACTIONAL_SETTINGS
+from .prediction import DEFAULT_LUNCH_STOP_MINUTES, DEFAULT_SLOWDOWN_PERCENT
 
 
 def _read_yaml(path):
@@ -44,7 +44,10 @@ def _read_plan(path):
     settings = plan["settings"]
     settings.setdefault("ascentPercentage", DEFAULT_ASCENT_PERCENTAGE)
     settings.setdefault("lunchStopMinutes", DEFAULT_LUNCH_STOP_MINUTES)
+    settings.setdefault("preEventDistance", DEFAULT_PRE_EVENT_DISTANCE)
+    settings.setdefault("slowdownPercent", DEFAULT_SLOWDOWN_PERCENT)
     required = {
+        "preEventDistance", "slowdownPercent",
         "start_date", "event_date", "currentWeeklyDistance", "currentLRDistance",
         "targetWeekPercentage", "targetRidePercentage", "secondRidePercentageOfL",
         "minSecondRide", "restCycleWeeks", "restPercentage", "restWeeks",

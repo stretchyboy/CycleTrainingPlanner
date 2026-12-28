@@ -8,7 +8,27 @@ FRACTIONAL_SETTINGS = {
     "currentWeeklyDistance", "currentLRDistance", "targetWeekPercentage",
     "targetRidePercentage", "secondRidePercentageOfL", "minSecondRide",
     "restPercentage", "currentStandardCommute", "longCommute", "ascentPercentage",
+    "preEventDistance", "slowdownPercent",
 }
+DEFAULT_PRE_EVENT_DISTANCE = 60
+
+
+def _limit_before_event(week, plan, cap, allow_short_ride):
+    if week.distance <= cap:
+        return
+    if week.commute > cap:
+        week.longCommutes = 0
+        week.standardCommutes = (
+            int(cap // plan.currentStandardCommute) if plan.currentStandardCommute else 0
+        )
+        week.commute = round(plan.currentStandardCommute * week.standardCommutes)
+        if week.commute > cap:
+            week.standardCommutes -= 1
+            week.commute = round(plan.currentStandardCommute * week.standardCommutes)
+    spare = int(cap - week.commute)
+    week.secondRide = spare if allow_short_ride and spare >= plan.minSecondRide else 0
+    week.longRide = week.otherRiding = 0
+    week.distance = week.commute + week.secondRide
 
 
 def build_plan(settings, route):
@@ -60,6 +80,11 @@ def build_plan(settings, route):
         raise ValueError("The plan has no progression weeks; adjust its dates or rest settings.")
 
     weeks = plan.plan()
+    cap = settings.get("preEventDistance", DEFAULT_PRE_EVENT_DISTANCE)
+    # The seven days before the event reach into the previous week's weekend, so both
+    # of the last two weeks are limited. Only the earlier one may add a short ride.
+    for week in weeks[-2:]:
+        _limit_before_event(week, plan, cap, allow_short_ride=week is not weeks[-1])
     return [
         {
             "week": week.week,

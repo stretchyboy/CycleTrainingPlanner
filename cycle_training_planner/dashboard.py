@@ -18,7 +18,7 @@ from .climbing import (
 from .drive import calendar_service, drive_service, refresh_sessions_backup, tasks_service
 from .plan_builder import build_plan
 from .prediction import (
-    DEFAULT_LUNCH_STOP_MINUTES, RECENT_DAYS, predict_elapsed_time,
+    DEFAULT_LUNCH_STOP_MINUTES, DEFAULT_SLOWDOWN_PERCENT, RECENT_DAYS, predict_elapsed_time,
 )
 from .progress import completed_target_keys, overlapping_rides, rides_from_backup, week_progress
 from .recurring_climbs import detect_climbs, matching_efforts, recorded_tracks, similar_climbs
@@ -107,6 +107,7 @@ def _prediction_columns(
     sections,
     unavailable_reason=None,
     lunch_stop_minutes=DEFAULT_LUNCH_STOP_MINUTES,
+    slowdown_percent=DEFAULT_SLOWDOWN_PERCENT,
 ):
     if unavailable_reason is not None:
         return {
@@ -141,6 +142,7 @@ def _prediction_columns(
             sections,
             excluded_session_ids=excluded_session_ids,
             lunch_stop_minutes=lunch_stop_minutes,
+            slowdown_percent=slowdown_percent,
         )
     except ValueError as exc:
         return {
@@ -177,6 +179,7 @@ def _show_route_suggestions(
     rides,
     progress,
     lunch_stop_minutes=DEFAULT_LUNCH_STOP_MINUTES,
+    slowdown_percent=DEFAULT_SLOWDOWN_PERCENT,
 ):
     st.subheader("Route for the next ride target")
     if weeks is None:
@@ -337,7 +340,7 @@ def _show_route_suggestions(
                     "Start distance (km)": round(item.start_distance_km, 1),
                     **_prediction_columns(
                         item, rides, prediction_sections, prediction_error,
-                        lunch_stop_minutes,
+                        lunch_stop_minutes, slowdown_percent,
                     ),
                 }
                 for item in route_suggestions
@@ -352,7 +355,7 @@ def _show_route_suggestions(
                     "Start distance (km)": round(item.start_distance_km, 1),
                     **_prediction_columns(
                         item, rides, prediction_sections, prediction_error,
-                        lunch_stop_minutes,
+                        lunch_stop_minutes, slowdown_percent,
                     ),
                 }
                 for item in session_suggestions
@@ -396,6 +399,7 @@ def show_event_prediction(
     backup,
     excluded_session_ids=(),
     lunch_stop_minutes=DEFAULT_LUNCH_STOP_MINUTES,
+    slowdown_percent=DEFAULT_SLOWDOWN_PERCENT,
 ):
     st.subheader("Estimated event finish time")
     if not backup.is_file():
@@ -421,6 +425,7 @@ def show_event_prediction(
             sections,
             excluded_session_ids=excluded_session_ids,
             lunch_stop_minutes=lunch_stop_minutes,
+            slowdown_percent=slowdown_percent,
         )
     except ValueError as exc:
         st.error(f"Could not estimate an event finish time: {exc}")
@@ -614,7 +619,7 @@ def show_ride_reporting(rides, bikes, backup):
 
 
 def show_repeated_climbs(rides, backup):
-    st.subheader("Compare a climb")
+    st.header("Compare climbs")
     st.caption(
         "Choose a ride and a detected climb to find attempts on the same route and other "
         "climbs with a similar profile. Results include repeats within a ride and attempts "
@@ -723,7 +728,6 @@ def show_repeated_climbs(rides, backup):
 
 def show_recent_climbs(rides, bikes, backup):
     st.header("Recent climbs")
-    show_repeated_climbs(rides, backup)
     st.write("**Uphill and downhill speed by gradient**")
     st.caption(
         "Compare equal-length periods. Gradient and speed come from approximately 200 m GPS "
@@ -1046,13 +1050,14 @@ def show_route_suggestions_page(data_dir, plans_dir, plans):
         plan_name, _, payload = load_plan(plans_dir, active_id)
         weeks = build_plan(payload["settings"], payload["route"])
         lunch_stop_minutes = payload["settings"]["lunchStopMinutes"]
+        slowdown_percent = payload["settings"]["slowdownPercent"]
     except (OSError, ValueError, KeyError, yaml.YAMLError) as exc:
         st.error(f"Could not load the active plan for route suggestions: {exc}")
         return
 
     progress = week_progress(weeks, rides) if rides is not None else []
     _show_route_suggestions(
-        data_dir, active_id, weeks, rides, progress, lunch_stop_minutes
+        data_dir, active_id, weeks, rides, progress, lunch_stop_minutes, slowdown_percent
     )
     if plan_name:
         st.caption(f"Suggestions use the active plan: {plan_name}.")
@@ -1077,6 +1082,7 @@ def show_target_event_page(data_dir, plans_dir, plans):
         )
         event_date = payload["settings"]["event_date"]
         lunch_stop_minutes = payload["settings"]["lunchStopMinutes"]
+        slowdown_percent = payload["settings"]["slowdownPercent"]
     except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
         st.error(f"Could not load the active plan's target event: {exc}")
         return
@@ -1099,6 +1105,7 @@ def show_target_event_page(data_dir, plans_dir, plans):
         data_dir / "backuped_sessions.db",
         excluded_session_ids,
         lunch_stop_minutes,
+        slowdown_percent,
     )
 
 
@@ -1114,3 +1121,16 @@ def show_recent_climbs_page(data_dir):
         st.error(f"Could not load recent rides for climbing analysis: {exc}")
         return
     show_recent_climbs(rides, bikes, backup)
+
+
+def show_compare_climbs_page(data_dir):
+    backup = data_dir / "backuped_sessions.db"
+    if not backup.is_file():
+        st.info("Refresh the sessions backup in Recent rides to compare climbs.")
+        return
+    try:
+        rides = rides_from_backup(backup)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        st.error(f"Could not load rides for climb comparisons: {exc}")
+        return
+    show_repeated_climbs(rides, backup)

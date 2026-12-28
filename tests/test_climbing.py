@@ -228,7 +228,7 @@ def test_similar_climbs_compare_profile_separately_from_same_route(tmp_path):
     assert [climb.session_id for climb in similar_climbs(reference, tracks, attempts)] == [2]
 
 
-def test_recent_climbs_shows_attempts_from_selected_ride_and_history(tmp_path, monkeypatch):
+def test_compare_climbs_shows_attempts_from_selected_ride_and_history(tmp_path, monkeypatch):
     data = tmp_path / "data" / "cycle-training-planner"
     data.mkdir(parents=True)
     path = data / "backuped_sessions.db"
@@ -259,7 +259,7 @@ def test_recent_climbs_shows_attempts_from_selected_ride_and_history(tmp_path, m
     app = AppTest.from_file(
         str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30
     )
-    app.session_state["planner_tabs"] = "Recent climbs"
+    app.session_state["planner_tabs"] = "Compare climbs"
     app.run()
     assert not app.exception
     next(button for button in app.button if button.label == "Find climb comparisons").click().run()

@@ -14,12 +14,16 @@ from googleapiclient.errors import HttpError
 
 from cycle_training_planner import Plan
 from cycle_training_planner.dashboard import (
-    show_dashboard, show_recent_climbs_page, show_route_suggestions_page,
+    show_compare_climbs_page, show_dashboard, show_recent_climbs_page, show_route_suggestions_page,
     show_target_event_page,
 )
 from cycle_training_planner.drive import drive_service, refresh_routes_backup, refresh_sessions_backup, tasks_service
-from cycle_training_planner.plan_builder import FRACTIONAL_SETTINGS, build_plan
-from cycle_training_planner.prediction import DEFAULT_LUNCH_STOP_MINUTES
+from cycle_training_planner.plan_builder import (
+    DEFAULT_PRE_EVENT_DISTANCE, FRACTIONAL_SETTINGS, build_plan,
+)
+from cycle_training_planner.prediction import (
+    DEFAULT_LUNCH_STOP_MINUTES, DEFAULT_SLOWDOWN_PERCENT,
+)
 from cycle_training_planner.routes import (
     Route, Session, combine_sessions, overlapping_sessions, route_from_gpx,
     routes_from_backup, sessions_from_backup,
@@ -183,8 +187,14 @@ with st.sidebar:
     st.caption(f"Cached backups and authorization: {DATA_DIR}")
 
 credentials_json = credentials_file.getvalue() if credentials_file else None
-recent_rides_tab, recent_climbs_tab, suggest_ride_tab, target_event_tab, plan_tab = st.tabs(
-    ["Recent rides", "Recent climbs", "Suggest a ride", "Target event", "Training plan"],
+(
+    recent_rides_tab, recent_climbs_tab, compare_climbs_tab,
+    suggest_ride_tab, target_event_tab, plan_tab,
+) = st.tabs(
+    [
+        "Recent rides", "Recent climbs", "Compare climbs",
+        "Suggest a ride", "Target event", "Training plan",
+    ],
     on_change="rerun",
     key="planner_tabs",
 )
@@ -194,6 +204,9 @@ if recent_rides_tab.open:
 if recent_climbs_tab.open:
     with recent_climbs_tab:
         show_recent_climbs_page(DATA_DIR)
+if compare_climbs_tab.open:
+    with compare_climbs_tab:
+        show_compare_climbs_page(DATA_DIR)
 if suggest_ride_tab.open:
     with suggest_ride_tab:
         show_route_suggestions_page(DATA_DIR, PLANS_DIR, plans)
@@ -454,6 +467,17 @@ with plan_tab:
                 settings["restPercentage"] = number("Reduced week distance (%)", "restPercentage")
                 settings["plateauWeeks"] = number("Plateau weeks", "plateauWeeks")
                 settings["taperWeeks"] = number("Taper weeks", "taperWeeks")
+                settings["preEventDistance"] = st.number_input(
+                    "Most riding in the 7 days before the event (km)",
+                    min_value=0.0,
+                    value=float(defaults.get("preEventDistance", DEFAULT_PRE_EVENT_DISTANCE)),
+                    step=5.0,
+                    key=f"preEventDistance_{version}",
+                    help=(
+                        "Each of the last two plan weeks is limited to this distance, with no "
+                        "long ride if the week would otherwise exceed it."
+                    ),
+                )
             with right:
                 rest_text = st.text_input(
                     "Explicit rest weeks (optional, comma-separated)",
@@ -461,7 +485,7 @@ with plan_tab:
                     help="Plan-relative week numbers; overrides the rest cycle.",
                 )
                 st.caption("The existing planner applies the reduced-week percentage to taper weeks too.")
-        with st.expander("Route prediction stops"):
+        with st.expander("Route prediction stops and pace"):
             settings["lunchStopMinutes"] = st.number_input(
                 "Lunch stop length (minutes)",
                 min_value=0,
@@ -471,6 +495,17 @@ with plan_tab:
                 help=(
                     "Applies to the planned lunch around 80 km. The additional meal stop "
                     "around 160 km remains 30 minutes."
+                ),
+            )
+            settings["slowdownPercent"] = st.number_input(
+                "Slowdown per 10 km after 100 km (%)",
+                min_value=0.0,
+                value=float(defaults.get("slowdownPercent", DEFAULT_SLOWDOWN_PERCENT)),
+                step=0.1,
+                key=f"slowdownPercent_{version}",
+                help=(
+                    "Reduces the predicted moving speed on long rides, up to 20% in total. "
+                    "Set to 0 to turn off."
                 ),
             )
             st.caption("The default lunch is 30 minutes; increase it for rides with a longer café stop.")
