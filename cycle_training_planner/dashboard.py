@@ -400,12 +400,23 @@ def show_dashboard(data_dir, plans_dir, plans, credentials_json):
                 f"Commute distance: {current['commute_km']:.1f} / {week['commute_km']:g} km; "
                 f"planned: {week['standard_commute_count']} normal and {week['long_commute_count']} long."
             )
+            ascent_target = week.get("weekly_ascent_target_m")
+            if ascent_target is None:
+                st.caption("Weekly ascent target is unavailable because route ascent is not available.")
+            elif current["rides"]:
+                st.caption(
+                    f"Recorded weekly ascent: {current['total_ascent_m']:,.0f} / "
+                    f"{ascent_target:,.0f} m; ascent recorded for "
+                    f"{current['known_ascent_rides']}/{len(current['rides'])} rides."
+                )
+            else:
+                st.caption(f"Weekly ascent target: {ascent_target:,.0f} m; no rides recorded yet.")
             ascent = current["long_ride_ascent_m"]
             target_ascent = week["long_ride_ascent_m"]
             st.caption(
                 f"Longest ride ascent: {f'{ascent:g} m' if ascent is not None else 'unavailable'}; "
                 f"target: {f'{target_ascent:g} m' if target_ascent is not None else 'unavailable'}. "
-                "Ascent does not determine task completion."
+                "The Hill Repeat task is met when recorded weekly ascent reaches its target."
             )
         else:
             st.info("Today is outside the active plan.")

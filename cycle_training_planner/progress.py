@@ -93,6 +93,10 @@ def week_progress(weeks, rides, today=None):
         long_rides = [ride for ride in members if ride.category.casefold() in ("long ride", "event") and ride.distance_km is not None]
         training = [ride for ride in members if ride.category.casefold() == "training" and ride.distance_km is not None]
         total = sum((Decimal(str(ride.distance_km)) for ride in members if ride.distance_km is not None), Decimal(0))
+        total_ascent = sum(
+            (Decimal(str(ride.ascent_m)) for ride in members if ride.ascent_m is not None),
+            Decimal(0),
+        )
         commute_total = sum((Decimal(str(ride.distance_km)) for ride in commutes), Decimal(0))
         longest = max((ride.distance_km for ride in long_rides), default=0.0)
         longest_ascent = max(long_rides, key=lambda ride: ride.distance_km).ascent_m if long_rides else None
@@ -110,8 +114,19 @@ def week_progress(weeks, rides, today=None):
                     and len(normal_commutes) >= week["standard_commute_count"]
                     and len(long_commutes) >= week["long_commute_count"]):
                 met.add("commute")
+            weekly_ascent_target = week.get("weekly_ascent_target_m")
+            hill_repeat_ascent = week.get("hill_repeat_ascent_m")
+            if (
+                weekly_ascent_target is not None
+                and hill_repeat_ascent is not None
+                and hill_repeat_ascent > 0
+                and total_ascent >= Decimal(str(weekly_ascent_target))
+            ):
+                met.add("hill_repeat")
         results.append({
             "week": week, "rides": members, "total_km": float(total), "commute_km": float(commute_total),
+            "total_ascent_m": float(total_ascent),
+            "known_ascent_rides": sum(ride.ascent_m is not None for ride in members),
             "normal_commutes": len(normal_commutes), "long_commutes": len(long_commutes),
             "long_ride_km": longest, "long_ride_ascent_m": longest_ascent, "second_ride_km": second, "met": met,
             "incomplete": incomplete, "overlaps": overlaps, "unplaced": unplaced,

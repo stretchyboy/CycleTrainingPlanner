@@ -1,12 +1,13 @@
 from datetime import date
 
 from . import Plan
+from .cycle_training_planner import DEFAULT_ASCENT_PERCENTAGE
 
 
 FRACTIONAL_SETTINGS = {
     "currentWeeklyDistance", "currentLRDistance", "targetWeekPercentage",
     "targetRidePercentage", "secondRidePercentageOfL", "minSecondRide",
-    "restPercentage", "currentStandardCommute", "longCommute",
+    "restPercentage", "currentStandardCommute", "longCommute", "ascentPercentage",
 }
 
 
@@ -46,6 +47,7 @@ def build_plan(settings, route):
         "nonCommuteWeeks",
     ):
         setattr(plan, key, settings[key])
+    plan.ascentPercentage = settings.get("ascentPercentage", DEFAULT_ASCENT_PERCENTAGE)
     if plan.targetDistance <= 0:
         raise ValueError("The event route distance must be greater than zero.")
     if plan.restCycleWeeks <= 0:
@@ -71,6 +73,8 @@ def build_plan(settings, route):
             "long_commute_km": plan.longCommute,
             "long_ride_km": week.longRide,
             "long_ride_ascent_m": week.longRideAscent,
+            "weekly_ascent_target_m": week.weeklyAscentTarget,
+            "hill_repeat_ascent_m": week.hillRepeatAscent,
             "second_ride_km": week.secondRide,
             "other_riding_km": week.otherRiding,
             "reduced": week.reduced,

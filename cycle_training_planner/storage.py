@@ -8,6 +8,7 @@ from pathlib import Path
 
 import yaml
 
+from .cycle_training_planner import DEFAULT_ASCENT_PERCENTAGE
 from .plan_builder import FRACTIONAL_SETTINGS
 
 
@@ -40,13 +41,14 @@ def _read_plan(path):
     ):
         raise ValueError(f"{path.name} is not a valid plan configuration.")
     settings = plan["settings"]
+    settings.setdefault("ascentPercentage", DEFAULT_ASCENT_PERCENTAGE)
     required = {
         "start_date", "event_date", "currentWeeklyDistance", "currentLRDistance",
         "targetWeekPercentage", "targetRidePercentage", "secondRidePercentageOfL",
         "minSecondRide", "restCycleWeeks", "restPercentage", "restWeeks",
         "taperWeeks", "plateauWeeks", "week1Step", "stepAfterRest",
         "commutesPerWeek", "commutesPerRestWeek", "currentStandardCommute",
-        "longCommute", "maxLongCommutes", "nonCommuteWeeks",
+        "longCommute", "maxLongCommutes", "nonCommuteWeeks", "ascentPercentage",
     }
     if not required.issubset(settings):
         raise ValueError(f"{path.name} is missing planning settings: {', '.join(sorted(required - settings.keys()))}.")

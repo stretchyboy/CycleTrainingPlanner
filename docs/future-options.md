@@ -77,15 +77,21 @@ The app currently lets the rider:
    while keeping at most one plan active.
 
 The saved plan retains route summary, event date and settings; the dated
-preview includes long-ride ascent where available and supports year
-boundaries. It handles no-commute weeks and can split a reduced no-commute
-week across two rides. `taperPercentage` remains defined but unused.
+preview includes weekly ascent, long-ride ascent, and the remaining Hill Repeat
+ascent target when route elevation is available. The configurable climb
+percentage defaults to 150% and applies to both weekly and long-ride targets.
+The plan supports year boundaries, handles no-commute weeks, and can split a
+reduced no-commute week across two rides. `taperPercentage` remains defined
+but unused.
 
-The app can manually sync active-plan weekly, long-ride, second-ride and
-commute targets to the existing `Cycle Training` Google Tasks list. Repeated
-syncs preserve completion, detect edits and report stale targets without
-deleting them. The daily workflow below adds ride-based completion and
-completed-ride Calendar events.
+The app can manually sync active-plan weekly, long-ride, second-ride, commute,
+and Hill Repeat targets to the existing `Cycle Training` Google Tasks list.
+Hill Repeats target any weekly ascent not assigned to the long ride; leftover
+weekly distance is shown only as context so the short session can remain short.
+Repeated syncs preserve completion, detect edits and report stale targets
+without deleting them. Recorded weekly ascent can complete a Hill Repeat
+target when it meets the weekly climb goal. The daily workflow below adds
+ride-based completion and completed-ride Calendar events.
 
 ### Phase 2: Daily dashboard and ride sync (implemented)
 
@@ -119,10 +125,12 @@ A long ride can count on any day of its plan week, Monday through Sunday.
 The dates on Google Tasks are reminders, not restrictions on the day of a
 ride. Each ride counts once towards the weekly total, even if it also
 contributes to a specific target. Long-ride and second-ride tasks require one
-matching ride to reach the distance target; ascent is shown but not required.
-The commute task requires the planned distance and both normal and long
-commute counts. Explicit daily sync completes met tasks while preserving
-manual completions; missing or overlapping recordings block completion for
+matching ride to reach the distance target. The Hill Repeat task completes
+when recorded weekly ascent meets its target; climb already recorded on
+commutes, long rides, or other rides contributes to that total. The commute
+task requires the planned distance and both normal and long commute counts.
+Explicit daily sync completes met tasks while preserving manual completions;
+missing or overlapping recordings block completion for
 affected weeks.
 
 #### Completed-ride Calendar events

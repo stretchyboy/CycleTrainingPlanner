@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 from datetime import date
 import datetime
 delta = datetime.timedelta(days=0)
+DEFAULT_ASCENT_PERCENTAGE = 150
 
 
 class Week():
@@ -151,6 +152,26 @@ class Week():
             ascent *= self.plan.restPercentage / 100
         return int(ascent)
 
+    @property
+    def weeklyAscentTarget(self):
+        if self.plan.targetTotalAscent is None:
+            return None
+
+        return int(
+            self.distance
+            * self.plan.targetTotalAscent
+            / self.plan.targetDistance
+            * (self.plan.ascentPercentage / 100)
+        )
+
+    @property
+    def hillRepeatAscent(self):
+        weekly_target = self.weeklyAscentTarget
+        if weekly_target is None:
+            return None
+
+        return max(0, weekly_target - (self.longRideAscent or 0))
+
     def getRequests(self):
 
         requests = []
@@ -214,7 +235,7 @@ class Plan():
     targetDistance          = 100
     #targetTotalTime         = 10
     targetTotalAscent        = 1000
-    ascentPercentage         = 110
+    ascentPercentage         = DEFAULT_ASCENT_PERCENTAGE
     
     week1Step               = False
     minSecondRide           = 15

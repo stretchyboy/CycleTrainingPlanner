@@ -32,8 +32,13 @@ def planned_tasks(plan_id, plan_name, weeks):
             ]
             if kind == "long" and week["long_ride_ascent_m"] is not None:
                 notes.append(f"Ascent target: {week['long_ride_ascent_m']} m")
+            if kind == "weekly" and week.get("weekly_ascent_target_m") is not None:
+                notes.append(f"Weekly ascent target: {week['weekly_ascent_target_m']} m")
             if kind == "weekly" and week["other_riding_km"] > 0:
-                notes.append(f"Other riding, not assigned to a specific ride: {week['other_riding_km']:g} km")
+                notes.append(
+                    f"Unassigned weekly distance: {week['other_riding_km']:g} km "
+                    "(context for additional riding, not a required Hill Repeat distance)"
+                )
             if kind == "commute":
                 standard_count = week["standard_commute_count"]
                 long_count = week["long_commute_count"]
@@ -48,6 +53,34 @@ def planned_tasks(plan_id, plan_name, weeks):
                 "title": f"Week {week['week']}: {label} - {distance:g} km",
                 "notes": "\n".join(notes),
                 "due": f"{last.isoformat()}T00:00:00.000Z",
+            }
+
+        hill_repeat_ascent = week.get("hill_repeat_ascent_m")
+        hill_repeat_distance = week.get("other_riding_km", 0)
+        if hill_repeat_distance > 0 or (hill_repeat_ascent is not None and hill_repeat_ascent > 0):
+            key = f"{plan_id}|{start.isoformat()}|hill_repeat"
+            notes = [
+                f"Plan: {plan_name}",
+                f"Window: {start.isoformat()} to {end.isoformat()}",
+                f"Ride matching week: {start.isoformat()} to {end.isoformat()} (window is a reminder)",
+                "Short, hard climbing repeats: ride to the climb, repeat the ascent and descent, then ride home.",
+            ]
+            if hill_repeat_ascent is not None and hill_repeat_ascent > 0:
+                notes.append(f"Remaining weekly ascent target: {hill_repeat_ascent} m")
+            elif week.get("weekly_ascent_target_m") is None:
+                notes.append("No numeric climb target is available because route ascent is unavailable.")
+            elif hill_repeat_ascent == 0:
+                notes.append("No additional ascent target remains after the long-ride ascent target.")
+            if hill_repeat_distance > 0:
+                notes.append(
+                    f"Unassigned weekly distance: {hill_repeat_distance:g} km "
+                    "(context only; the Hill Repeat session can stay short)"
+                )
+            notes.append(f"CycleTrainingPlanner target: {key}")
+            targets[key] = {
+                "title": f"Week {week['week']}: Hill Repeat",
+                "notes": "\n".join(notes),
+                "due": f"{end.isoformat()}T00:00:00.000Z",
             }
     return targets
 
