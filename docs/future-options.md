@@ -143,8 +143,12 @@ imports are reported.
 
 The daily dashboard now provides period, category and bike filters; weekly
 distance and ascent charts; a four-week average over complete weeks; elapsed
-speed trends; and a ride table with bike weights. Missing or overlapping data
-is flagged, and recorded bike weights are not assumed to be historical.
+speed trends; and a ride table with bike weights. A gradient-banded uphill and
+downhill speed comparison uses track sections and equal ride weighting across
+selected consecutive, year-on-year and equal-length summer periods centered
+on July 1 for each available year.
+Missing or overlapping data is flagged, and recorded bike weights are not
+assumed to be historical.
 
 Consider additional metrics as the available data supports them:
 

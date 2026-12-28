@@ -81,6 +81,34 @@ Missing values and overlapping recordings are reported rather than silently
 treated as complete data. A week without matching recordings does not prove
 there was no activity.
 
+Select **Show climbing comparison** to compare typical speed at different
+gradients over selected 28-, 84- or 365-day periods. Choose consecutive
+periods, the same time in previous years, summer periods centered on July 1
+for each available year, or any combination. Every period uses the selected
+number of days. Year-on-year periods end on the same month and day; 29 February
+maps to 28 February in non-leap years. Overlapping periods can include the
+same ride. The comparison uses bike and category filters independently of the
+reporting-period filter. Each
+sample is an approximately 200 m GPS section, grouped into two-percentage-point
+gradient bands, with negative gradients for descents; each
+ride's median section speed contributes equally to its period's median. The
+chart shows speed in km/h, not distance, against each gradient band's midpoint.
+The table shows ride and section counts. Points require at least three rides;
+lines break where a band has fewer. Each band includes its lower bound but not
+its upper bound.
+Rides with overlapping recordings, missing durations or unfinished timestamps
+are excluded.
+
+The analysis drops sections with invalid track points, time gaps over 30
+seconds, GPS jumps over 100 km/h, section speeds over 40 km/h uphill or on the
+flat, section speeds over 80 km/h downhill, and gradients outside −20% to
+under 20%. These limits can also exclude valid data. Shorter remaining fragments
+are not used. Slow sections are retained, but walking cannot be identified.
+The samples are estimates, not complete climbs: elevation and GPS noise,
+stops, weather, traffic, terrain and bicycle load affect comparisons. The
+chart is not a fitness score or a route-time prediction; a faster descent is
+not necessarily better or safer.
+
 - **Commuting** contributes to commute and weekly totals. A ride is a long
   commute when its distance is strictly greater than 80% of the planned
   long-commute distance; other commutes are normal.

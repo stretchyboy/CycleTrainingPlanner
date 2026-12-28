@@ -2,13 +2,18 @@ import json
 import sqlite3
 import webbrowser
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
+import altair as alt
 import streamlit as st
 import yaml
 from google.auth.exceptions import GoogleAuthError
 from googleapiclient.errors import HttpError
 
 from .calendar_sync import calendar_start_date, sync_ride_events
+from .climbing import (
+    ANALYSIS_VERSION, climb_sections, climbing_chart_rows, compare_climbing, comparison_periods,
+)
 from .drive import calendar_service, drive_service, refresh_sessions_backup, tasks_service
 from .plan_builder import build_plan
 from .progress import completed_target_keys, overlapping_rides, rides_from_backup, week_progress
@@ -17,7 +22,21 @@ from .storage import load_plan
 from .tasks import complete_tasks, planned_tasks, sync_tasks
 
 
-def show_ride_reporting(rides, bikes):
+@st.cache_data(ttl=3600, show_spinner=False)
+def _cached_climbing(path, backup_version, session_ids):
+    def version():
+        stat = Path(path).stat()
+        return stat.st_ino, stat.st_size, stat.st_mtime_ns, ANALYSIS_VERSION
+
+    if version() != backup_version:
+        raise ValueError("The sessions backup changed; run the analysis again.")
+    sections = climb_sections(path, session_ids)
+    if version() != backup_version:
+        raise ValueError("The sessions backup changed during analysis; run it again.")
+    return sections
+
+
+def show_ride_reporting(rides, bikes, backup):
     st.subheader("Ride reporting")
     today = date.today()
     dated = [ride for ride in rides if ride.start is not None and ride.start.date() <= today]
@@ -142,6 +161,96 @@ def show_ride_reporting(rides, bikes):
         st.line_chart(speed_rows, x="Ride start", y="Elapsed average (km/h)")
         st.caption("Elapsed speed includes stops; terrain, bike and conditions also affect comparisons.")
 
+    st.write("**Uphill and downhill speed by gradient**")
+    st.caption(
+        "Compare equal-length periods using the category and bike filters above. "
+        "Gradient and speed come from approximately 200 m GPS sections; they are estimates. "
+        "Negative gradients are downhill; positive gradients are uphill."
+    )
+    if st.checkbox("Show climbing comparison", key="show_climbing"):
+        comparison_days = st.selectbox(
+            "Comparison period", [28, 84, 365], index=1,
+            format_func=lambda days: f"{days} days", key="climbing_period",
+        )
+        options = comparison_periods(today, comparison_days, min(ride.start.date() for ride in dated))
+        chosen = st.multiselect(
+            "Periods to compare", list(options), default=["Recent", "Previous"],
+            key="climbing_comparison_periods",
+        )
+        if not chosen:
+            st.info("Select at least one period to compare.")
+        else:
+            ranges = {label: options[label] for label in chosen}
+            matching = [
+                ride for ride in dated
+                if any(start <= ride.start.date() <= end for start, end in ranges.values())
+                and ride.category in selected_categories
+                and (bikes is None or bike_key(ride) in selected_bikes)
+            ]
+            overlapping_ids = {ride.source_id for pair in overlapping_rides(dated) for ride in pair}
+            excluded = [
+                ride for ride in matching
+                if ride.source_id in overlapping_ids or ride.elapsed_ms is None
+                or ride.start.timestamp() + ride.elapsed_ms / 1000 > now
+            ]
+            if excluded:
+                st.warning(
+                    f"Excluded {len(excluded)} ride(s) with overlapping recordings, missing duration, "
+                    "or an unfinished timestamp from the climbing comparison."
+                )
+            matching = [ride for ride in matching if ride not in excluded]
+            period_ids = {
+                label: tuple(ride.source_id for ride in matching if start <= ride.start.date() <= end)
+                for label, (start, end) in ranges.items()
+            }
+            st.caption(
+                "; ".join(f"{label}: {start} to {end}" for label, (start, end) in ranges.items()) + ". "
+                "Each ride has equal weight within a gradient band."
+            )
+            try:
+                stat = backup.stat()
+                with st.spinner("Analysing GPS tracks..."):
+                    sections = _cached_climbing(
+                        str(backup), (stat.st_ino, stat.st_size, stat.st_mtime_ns, ANALYSIS_VERSION),
+                        tuple(sorted({ride.source_id for ride in matching})),
+                    )
+                comparison = compare_climbing(sections, period_ids)
+                chart_rows = climbing_chart_rows(comparison, chosen)
+                if chart_rows:
+                    base = alt.Chart(alt.Data(values=chart_rows)).encode(
+                        x=alt.X("Gradient midpoint (%):Q", scale=alt.Scale(domain=[-20, 20])),
+                        y=alt.Y("Speed (km/h):Q"),
+                        color=alt.Color("Period:N", sort=chosen),
+                        tooltip=["Period:N", "Gradient:N", "Speed (km/h):Q", "Rides:Q", "Sections:Q"],
+                    )
+                    lines = base.mark_line().encode(detail="Run:N", strokeDash=alt.StrokeDash("Period:N", sort=chosen))
+                    points = base.mark_point(filled=True).encode(shape=alt.Shape("Period:N", sort=chosen))
+                    st.altair_chart(
+                        lines + points,
+                        alt="Typical uphill and downhill speeds by gradient across the selected periods",
+                    )
+                else:
+                    st.info("Not enough rides with usable gradient sections to draw a comparison yet.")
+                if sections:
+                    st.dataframe(
+                        comparison, hide_index=True,
+                        alt="Uphill and downhill speed and sample counts by gradient for each period",
+                    )
+                else:
+                    st.info("No usable uphill or downhill sections were found for these rides.")
+                st.caption(
+                    "The vertical axis shows speed (km/h), not distance. "
+                    "Points require at least three rides in a band; lines break where data is insufficient. "
+                    "The horizontal axis shows each band's midpoint; the table includes smaller samples. "
+                    "Each value is the median of per-ride median speeds. Stops, terrain, wind, "
+                    "traffic, bike and GPS elevation errors can affect results; a faster descent "
+                    "does not necessarily mean better or safer descending. Walking cannot be identified "
+                    "separately. "
+                    "A band includes its lower bound but not its upper bound."
+                )
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                st.error(f"Could not analyse climbing tracks: {exc}")
+
     st.write("**Matching rides**")
     st.caption("Bike weights are current backup values, not verified historical or loaded weights.")
     ride_rows = []
@@ -262,7 +371,7 @@ def show_dashboard(data_dir, plans_dir, plans, credentials_json):
         else:
             try:
                 bikes = bikes_from_backup(backup)
-                show_ride_reporting(rides, bikes)
+                show_ride_reporting(rides, bikes, backup)
             except (OSError, ValueError, sqlite3.Error) as exc:
                 st.error(f"Could not build ride reports: {exc}")
 
