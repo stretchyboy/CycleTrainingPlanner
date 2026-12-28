@@ -2,15 +2,14 @@
 
 ## Goal
 
-Replace VeloHero with a private, adaptable system that can:
+Replace VeloHero with a private, adaptable system centred on daily ride review:
 
-1. Create a progressive training plan aimed at a target event.
-2. Import rides recorded with BikeComputer Pro or supplied as GPX files.
-3. Compare completed activity with the plan.
-4. Use recent actual rides to revise future training weeks.
-5. Display progress, mileage, climbing, and other trends.
-6. Publish goal or ride windows to Google Calendar.
-7. Keep ride data under the user's control and avoid Strava.
+1. Refresh BikeComputer backups and review recent rides and progress.
+2. Record new rides in Google Calendar and complete the relevant Google Tasks.
+3. Predict progress around a route and prepare a simple guide and stop plan.
+4. Create a progressive training plan when an event is chosen, and change it
+   only when needed.
+5. Keep ride data under the user's control and avoid Strava.
 
 VeloHero should be treated as a retired calendar and goals integration, not as
 a required component of the new system.
@@ -37,8 +36,8 @@ authentication, persistent storage and careful backup handling.
 
 - A plan should remain reproducible and should not be silently changed by new
   rides. Save alternatives as drafts and use Git history to retain revisions.
-- Only one plan can be active and synced to Google Calendar at a time.
-  Other plans can be created and edited as drafts.
+- Only one plan can be active at a time. Other plans can be created and
+  edited as drafts; only the active plan's targets are synced to Google Tasks.
 - Database and GPX files should not be sent to a third-party service
   automatically.
 
@@ -54,23 +53,23 @@ For a single-user application, the most practical starting architecture is:
 - Original session and route database copies retained outside the repository
 - Optional GPX files retained for supplied or newly recorded activities
 - Charting with Plotly or Matplotlib
-- Google Calendar API sync from the laptop to a dedicated training calendar,
-  with `.ics` export as a simpler alternative
+- Google Tasks for plan targets and, in future, Google Calendar for completed
+  rides
 
-This is the best first phase because it can run locally, uses data already
-backed up to Google Drive, and does not require another ride account or
-sync service.
+This can run locally, uses data already backed up to Google Drive, and does
+not require another ride account or sync service.
 
 ## Application phases
 
-### Phase 1: Streamlit plan builder
+### Phase 1: Streamlit plan builder (implemented)
 
-The first UI should let the rider:
+The app currently lets the rider:
 
 1. Select an existing route from the latest available BikeComputer routes
    backup in Google Drive, or upload a route GPX file.
 2. Review the route name, distance and ascent where available, and choose
-   the date of the target event or ride.
+   the date of the target event or ride. Recorded sessions can also be used
+   as the route target.
 3. Set a plan start date and the existing planner's relevant options:
    current weekly and long-ride distances, weekly and long-ride target
    percentages, rest and taper weeks, plateau, commuting and second rides.
@@ -78,18 +77,21 @@ The first UI should let the rider:
    commute, long ride, second ride and reduced weeks. Save multiple drafts
    while keeping at most one plan active.
 
-The route distance and ascent should inform the target; missing or unreliable
-route data should be shown clearly rather than guessed. The route choice,
-event date and planning settings need to be retained with the saved plan.
-Investigate the original planner before exposing each option: for example,
-`taperPercentage` is defined but is not currently used by its calculations.
-Date handling should cover plans spanning calendar years; the current planner
-uses week numbers and a single target year.
+The saved plan retains route summary, event date and settings; the dated
+preview includes long-ride ascent where available and supports year
+boundaries. It handles no-commute weeks and can split a reduced no-commute
+week across two rides. `taperPercentage` remains defined but unused.
 
-### Phase 2: Progress dashboard
+The app can manually sync active-plan weekly, long-ride, second-ride and
+commute targets to the existing `Cycle Training` Google Tasks list. Repeated
+syncs preserve completion, detect edits and report stale targets without
+deleting them. Ride analysis, automatic completion and Calendar events are
+not yet implemented.
 
-The second UI should use the latest available BikeComputer **sessions** backup
-from Google Drive to compare completed rides with the saved plan:
+### Phase 2: Daily dashboard and ride sync (next)
+
+Make the main screen a daily dashboard using the latest available BikeComputer
+**sessions** backup. Keep plan creation and editing accessible but secondary:
 
 - Show the backup's timestamp or freshness information and allow a refresh.
 - Match rides to plan weeks by date and show planned versus actual weekly
@@ -100,19 +102,63 @@ from Google Drive to compare completed rides with the saved plan:
   that an unavailable metric is zero.
 
 Dashboard calculations should use saved plan dates and consistent units and
-time zones. By default, compare rides with the active plan. Start with
-comparison and review, not automatic plan changes.
+time zones. Compare rides with the active plan by default, without changing
+the plan automatically.
 
-Future integration: record a completed ride as a past Calendar event with its
-actual distance, ascent where available, and contribution to relevant targets.
-Use reviewed ride matches to update progress on the app-managed weekly and
-ride targets in Google Tasks, completing a task when its target is met, and
-update the associated Calendar events. Prevent duplicate ride events and
-double-counted rides; surface uncertain matches and incomplete data. Calendar
-events have no task-style completion checkbox, so show their progress or
-completion in their title or description instead.
+#### Ride matching and task completion
 
-### Phase 3: Adaptive planning
+Match rides to their plan week using their BikeComputer category:
+
+- **Commuting** contributes to commute and weekly targets. A single commute
+  is a long commute when its distance is **greater than 80%** of that week's
+  planned long-commute distance.
+- **Long ride** and **Event** contribute to the long-ride and weekly targets.
+- **Training** can contribute to the second-ride target and other riding, as
+  well as the weekly total.
+- Other categories contribute to the weekly total only.
+
+A long ride can count on any day of its plan week, Monday through Sunday.
+The dates on Google Tasks are reminders, not restrictions on the day of a
+ride. Each ride counts once towards the weekly total, even if it also
+contributes to a specific target. Complete the app-managed tasks as their
+targets are met; surface missing data and uncertain or overlapping recordings
+instead of silently double-counting them. Define completion details that are
+not yet settled, including how to handle incomplete ascent or commute data,
+before automating them.
+
+#### Completed-ride Calendar events
+
+Create a past Calendar event for a newly detected ride with its actual
+distance, ascent where available, and contribution to relevant targets.
+Once a ride event exists, **do not update it again**; later task progress is
+handled in Google Tasks, not by editing older ride events. Calendar events do
+not have task-style checkboxes.
+
+Keep a private mapping to avoid duplicates on repeated refreshes, and verify
+ride identity across backups. Do not silently recreate deleted events or
+overwrite manual changes. Choose an initial sync cutoff or explicitly opt in
+to historical backfill so the first refresh does not unexpectedly publish
+the entire ride history. Show sync failures and incomplete imports.
+
+### Phase 3: Route prediction and guide
+
+Default to the active plan's route, with the option to choose another. Use
+relevant past rides to estimate progress and arrival times, showing uncertainty
+and allowing for planned stops, including lunch. Produce a simple guide such
+as `08:00 start - 150 km remaining` and `10:00 climb summit - 40 km ridden`.
+
+The current importer and saved plan retain route summaries, not the route
+geometry needed for this guide. Preserve or recover route points and verify
+their elevation and ordering; clearly report missing data. The backups contain
+track-point tables, but data completeness and suitability still need checking.
+
+[audax-e-ink](https://github.com/stretchyboy/audax-e-ink) provides a
+route-feature JSON format and e-ink display, while
+[BikeComputerAnalysis](https://github.com/stretchyboy/BikeComputerAnalysis)
+contains exploratory climb analysis, not a finished prediction model. Assess
+reuse and validation before relying on either.
+
+### Phase 4: Adaptive planning (later)
 
 Let the planner revise a plan from actual activity:
 
@@ -137,7 +183,7 @@ The first adaptive implementation should use simple rules and user-visible
 explanations. It should not claim to predict injury risk or optimal training
 from basic mileage alone.
 
-### Phase 4: Additional historical tracking
+### Phase 5: Additional historical tracking
 
 Add optional metrics:
 
@@ -155,7 +201,7 @@ Add optional metrics:
 The contents of the session backup and any GPX files should determine what
 metrics are available. The app should not invent data that is absent.
 
-### Phase 5: Optional integrations
+### Phase 6: Optional integrations
 
 Only add integrations that provide a clear benefit:
 
@@ -271,14 +317,11 @@ The available sources are:
 - [Session database](https://drive.google.com/file/d/1n_FCzS5O6XeVZnKg4hX_nC9nlkIkCIz-/view?usp=drive_link)
 - [Routes database](https://drive.google.com/file/d/1MJFrOhBUK2J02vR5LLSQkJEFwAx2zd3a/view?usp=drive_link)
 
-Before implementation, inspect both backups and verify how BikeComputer
-updates them: the links might identify files that are updated in place, or
-new backups might receive new file IDs. Choose a method that actually finds
-the latest available backup; do not assume the linked file is always current.
-Check Drive permissions and whether account authorization is needed. The
-app should show the source and backup timestamp, offer an explicit refresh,
-and report access or import errors. A manually selected backup copy is a
-useful fallback if direct Drive access is unavailable.
+The app already searches Drive for the latest matching backup filename,
+downloads a verified local copy and offers explicit refresh. It reports access
+or import errors and uses read-only Drive authorization. Confirm that the
+backup timestamp is clear on the future dashboard. A manually selected backup
+copy remains a possible fallback if direct Drive access is unavailable.
 
 Prefer:
 
@@ -350,9 +393,11 @@ small set of ride and sample fields:
 
 The current app can manually sync active-plan weekly, ride, and commute targets
 to the existing `Cycle Training` Google Tasks list. They are scheduled on the
-last day of each window, with the full window in their notes. Commute tasks
-include normal and long commute counts and distances. Completion and ride
-analysis are not yet automated; Calendar events described below are future work.
+last day of their current reminder window, with that window in their notes.
+Commute tasks include normal and long commute counts and distances. The future
+ride-matching rules above use the plan week, not the reminder window; the task
+notes will need to make that distinction clear. Completion and ride analysis
+are not yet automated; Calendar events described below are future work.
 
 ### `.ics` import or subscription
 
@@ -386,51 +431,37 @@ Limitations:
 - Anyone with access to a secret feed URL may be able to read it; ordinary
   interactive login cannot be assumed to work for Google's fetch.
 
-### Google Calendar API: recommended for plan revisions
+### Google Calendar API: completed rides
 
-The application can run on a laptop and push events directly to Google
-Calendar using OAuth. It needs internet access while syncing, but does not
-need an always-on server. Use a dedicated training calendar so the plan
-stays separate from personal events.
+The application can run on a laptop and create completed-ride events directly
+in Google Calendar using OAuth. It needs internet access while syncing, but
+does not need an always-on server. A dedicated training calendar can keep
+rides separate from personal events.
 
 Advantages:
 
-- Create, update, and remove individual goal and ride-window events when a
-  plan is revised.
-- Updates are pushed when the user runs sync rather than waiting for a feed
-  refresh.
+- Create a past event when a new ride is detected, without changing it later.
+- Keep target progress and completion in Google Tasks.
 - No hosted calendar feed is required.
 
 Limitations:
 
 - Requires Google account consent, OAuth configuration, and secure local
   storage of authorization tokens.
-- Calendar changes made manually may conflict with the next sync; the app
-  should detect conflicts and ask before overwriting them.
+- Sync must avoid duplicates and must not overwrite manually edited events.
 - Public hosting would add authentication and security responsibilities.
 
 #### Sync design
 
-- Save the dedicated calendar ID and a mapping from each stable planned
-  activity ID to its Google event ID in private sync state. A planned
-  activity's ID should persist across revisions when it represents the same
-  goal or ride window.
-- Sync only the active plan; creating or editing a draft must not change the
-  calendar. When activating a different plan, preview and confirm replacement
-  of the previous active plan's app-managed events. Preserve the old plan and
-  its history, and make any incomplete sync or failure visible rather than
-  presenting the switch as complete.
+- Save the chosen calendar ID and a mapping from each verified ride identity
+  to its Google event ID in private sync state.
 - Mark application-created events with app-specific metadata so they can be
   identified and mappings recovered if local state is lost.
-- Preview additions, changes, and removals, then sync only after user
-  confirmation. Create new events, update changed events, and remove obsolete
-  app-managed events. Preserve unrelated events and report failures explicitly.
-- Track the last synced revision and remote event version so manual changes
-  can be detected; let the user choose how to resolve conflicts.
-- Offer full replacement only as an explicit, confirmed operation. It can list
-  and delete the app-managed events in the dedicated calendar and recreate
-  them without stored event IDs, but may discard manual edits and trigger
-  notifications.
+- Create events for newly detected rides only; never update existing ride
+  events as task progress changes. Preserve unrelated events and report
+  failures explicitly.
+- Handle uncertain identities and deleted events explicitly rather than
+  silently creating duplicates or recreating a deliberately deleted event.
 - Back up calendar mappings and store OAuth tokens separately and securely.
 
 ## Plan and ride data model
@@ -532,7 +563,8 @@ The application should distinguish its own data from third-party exports:
 - BikeComputer GPX remains an optional source for an activity or route.
 - Komoot, Rennrad-News, and MTB-News imports are optional mirrors.
 - Google Drive is only a backup or file source.
-- Google Calendar receives only generated goals or dates.
+- Google Calendar will receive completed-ride details only when its sync is
+  enabled; Google Tasks receives generated plan targets.
 
 ## Comparison of approaches
 
@@ -542,24 +574,23 @@ The application should distinguish its own data from third-party exports:
 | FastAPI/Django + PostgreSQL | Medium/high | High | Multi-device or future multi-user app |
 | Static report + generated files | Low | High | Read-only reporting |
 | Read-only BikeComputer database import | Medium | High, with format risk | Existing ride and route history |
-| Google Calendar API | Medium | Google account consent required | Laptop-based sync of plan revisions |
+| Google Calendar API | Medium | Google account consent required | Laptop-based creation of completed-ride events |
 | `.ics` file import | Low | Imported events stored by Google | One-off calendar goals |
 | `.ics` calendar feed | Low | Depends on hosting and URL access | Read-only calendar goals |
 
 ## Recommended sequence
 
-1. Repair the package API and add tests.
-2. Verify Drive access and inspect copies of both BikeComputer backups,
-   including how to identify the latest backup.
-3. Build the route backup importer and route GPX upload.
-4. Build the Streamlit plan builder, handle event dates across years, and
-   persist generated plans.
-5. Import the sessions backup and build the planned-versus-actual progress
-   dashboard.
-6. Add additional reliable analytics as the data supports them.
-7. Add an explicit plan revision workflow.
-8. Add a dedicated Google Calendar integration with event mappings and
-   revision-aware sync; offer `.ics` export as a simpler alternative.
-9. Consider GPX activity import and hosted deployment if needed.
-10. Consider an API or PostgreSQL migration only after the single-user workflow
-    is proven.
+- [x] Repair the package API and add tests.
+- [x] Access the latest named Drive backups and read local copies.
+- [x] Import route summaries and route GPX uploads; read session summaries.
+- [x] Build the dated Streamlit plan builder and save drafts and an active plan.
+- [x] Manually sync active-plan weekly, long-ride, second-ride and commute
+  targets to Google Tasks.
+- [ ] Make recent rides and planned-versus-actual progress the main screen.
+- [ ] Match rides by week and category; complete tasks when targets are met.
+- [ ] Create one Calendar event per new ride without updating existing events.
+- [ ] Retain route geometry and add route prediction, stop planning and a guide.
+- [ ] Add further reliable analytics and an explicit plan revision workflow
+  as needed.
+- [ ] Consider activity GPX import, hosting, an API or PostgreSQL only if
+  needed after the single-user workflow is proven.
