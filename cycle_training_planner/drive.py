@@ -25,18 +25,18 @@ def _write_private(path, content):
         output.write(content)
 
 
-def drive_service(credentials_json, data_dir):
+def _google_service(credentials_json, data_dir, scopes, token_name, service_name, version, label):
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    token = data_dir / "drive-token.json"
+    token = data_dir / token_name
     credentials = None
     if token.exists():
-        credentials = Credentials.from_authorized_user_file(str(token), SCOPES)
+        credentials = Credentials.from_authorized_user_file(str(token), scopes)
     if credentials and credentials.expired and credentials.refresh_token:
         credentials.refresh(Request())
     elif not credentials or not credentials.valid:
         if not credentials_json:
-            raise ValueError("Provide the desktop OAuth credentials JSON to authorize Google Drive.")
+            raise ValueError(f"Provide the desktop OAuth credentials JSON to authorize {label}.")
         try:
             config = json.loads(credentials_json)
         except (ValueError, UnicodeDecodeError) as exc:
@@ -48,11 +48,24 @@ def drive_service(credentials_json, data_dir):
         ):
             raise ValueError("Select a valid Google Desktop app OAuth credentials JSON file.")
         flow = InstalledAppFlow.from_client_config(
-            config, SCOPES, autogenerate_code_verifier=True
+            config, scopes, autogenerate_code_verifier=True
         )
         credentials = flow.run_local_server(port=0, authorization_prompt_message="")
     _write_private(token, credentials.to_json())
-    return build("drive", "v3", credentials=credentials, cache_discovery=False)
+    return build(service_name, version, credentials=credentials, cache_discovery=False)
+
+
+def drive_service(credentials_json, data_dir):
+    return _google_service(
+        credentials_json, data_dir, SCOPES, "drive-token.json", "drive", "v3", "Google Drive"
+    )
+
+
+def tasks_service(credentials_json, data_dir):
+    return _google_service(
+        credentials_json, data_dir, ["https://www.googleapis.com/auth/tasks"],
+        "tasks-token.json", "tasks", "v1", "Google Tasks",
+    )
 
 
 def _file_md5(path):

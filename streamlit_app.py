@@ -13,7 +13,7 @@ from google.auth.exceptions import GoogleAuthError
 from googleapiclient.errors import HttpError
 
 from cycle_training_planner import Plan
-from cycle_training_planner.drive import drive_service, refresh_routes_backup, refresh_sessions_backup
+from cycle_training_planner.drive import drive_service, refresh_routes_backup, refresh_sessions_backup, tasks_service
 from cycle_training_planner.plan_builder import FRACTIONAL_SETTINGS, build_plan
 from cycle_training_planner.routes import (
     Route, Session, combine_sessions, overlapping_sessions, route_from_gpx,
@@ -21,6 +21,7 @@ from cycle_training_planner.routes import (
 )
 from cycle_training_planner.sessions import recent_weekly_distance
 from cycle_training_planner.storage import list_plans, load_plan, save_plan
+from cycle_training_planner.tasks import planned_tasks, sync_tasks
 
 
 DATA_DIR = Path(
@@ -112,6 +113,40 @@ if loaded:
     st.info(f"Editing: {loaded['name']} ({loaded['status']}). Changes take effect only when saved.")
 if any(row[2] == "active" for row in plans):
     st.warning("The active plan is not synced to Google Calendar yet.")
+
+with st.expander("Sync active plan to Google Tasks"):
+    st.caption(
+        "Creates or updates weekly total, long-ride, second-ride and commute targets in the "
+        "Cycle Training task list. Tasks appear on the last day of each window; "
+        "their notes contain the full window and any unassigned riding. Completion is not changed."
+    )
+    tasks_credentials = st.file_uploader(
+        "Desktop OAuth credentials JSON for Google Tasks",
+        type=["json"], key="tasks_credentials_file",
+    )
+    active_plan_id = next((row[0] for row in plans if row[2] == "active"), None)
+    if st.button("Sync active plan to Google Tasks", disabled=active_plan_id is None):
+        try:
+            _, _, active_payload = load_plan(PLANS_DIR, active_plan_id)
+            weeks = build_plan(active_payload["settings"], active_payload["route"])
+            targets = planned_tasks(active_plan_id, active_payload["settings"]["planName"], weeks)
+            credentials_json = tasks_credentials.getvalue() if tasks_credentials else None
+            service = tasks_service(credentials_json, DATA_DIR)
+            created, updated, stale = sync_tasks(service, DATA_DIR, targets)
+            st.success(f"Google Tasks synced: {created} created, {updated} updated.")
+            if stale:
+                st.warning(
+                    f"{stale} previously synced target(s) are not in the active plan. "
+                    "They were not deleted; review them in Google Tasks."
+                )
+        except (OSError, ValueError, GoogleAuthError, HttpError, webbrowser.Error) as exc:
+            st.error(f"Could not sync Google Tasks: {exc}. Some targets may already have been synced.")
+    if (DATA_DIR / "tasks-token.json").exists() and st.button("Forget Google Tasks authorization"):
+        try:
+            (DATA_DIR / "tasks-token.json").unlink()
+            st.success("Local Tasks token removed. Revoke access in your Google account to fully disconnect.")
+        except OSError as exc:
+            st.error(f"Could not remove the Google Tasks token: {exc}")
 
 st.header("1. Choose an event route")
 source_options = ["Google Drive routes backup", "Google Drive sessions backup", "Upload route GPX"]
@@ -268,6 +303,11 @@ st.caption(
     "Distances are in kilometres. The event is shown separately; the existing planner's "
     "reduced-week calculations are retained."
 )
+st.caption(
+    "If the plan starts without commuting, the starting weekly distance is treated as "
+    "other riding and the standard commute is added when commuting resumes. "
+    "The first no-commute week after a commuting week pauses progression."
+)
 today = date.today()
 default_plan = Plan()
 
@@ -398,7 +438,14 @@ if pending:
     st.dataframe(
         pending["weeks"],
         hide_index=True,
+        column_order=(
+            "week", "start", "end", "distance_km", "commute_km",
+            "long_commute_count", "long_ride_km", "long_ride_ascent_m",
+            "second_ride_km", "other_riding_km", "reduced",
+        ),
         column_config={
+            "long_commute_count": "Long commutes",
+            "other_riding_km": "Other riding (km)",
             "long_ride_ascent_m": st.column_config.NumberColumn(
                 "Long ride ascent (m)",
                 format="%.0f",

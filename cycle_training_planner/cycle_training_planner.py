@@ -37,23 +37,40 @@ class Week():
             round(self.step / (self.plan.steps / self.plan.maxLongCommutes))
             if self.plan.maxLongCommutes else 0
         )
-        distance = self.plan.currentWeeklyDistance + (self.step * self.plan.stepDistance) 
+        distance = self.plan.startingWeeklyDistance + (self.step * self.plan.stepDistance)
+        firstCommuteWeek = self.plan.firstCommuteWeek
+        if firstCommuteWeek is not None and self.week < firstCommuteWeek:
+            distance -= self.plan.standardWeeklyCommute
         if self.reduced:
             distance = distance * (self.plan.restPercentage / 100)
-            self.commute = round(((self.plan.commutesPerRestWeek)* self.plan.currentStandardCommute))
+            self.standardCommutes = self.plan.commutesPerRestWeek
+            self.longCommutes = 0
         else:
-            self.commute = round(((self.plan.currentStandardCommute * (self.plan.commutesPerWeek - longCommutes )) + (self.plan.longCommute * longCommutes)))
+            self.standardCommutes = self.plan.commutesPerWeek - longCommutes
+            self.longCommutes = longCommutes
 
         if (self.commuting == False):
-            self.commute = 0
+            self.standardCommutes = 0
+            self.longCommutes = 0
+
+        self.commute = round(
+            self.plan.currentStandardCommute * self.standardCommutes
+            + self.plan.longCommute * self.longCommutes
+        )
 
         self.distance = round(distance)
         self.rides = self.plan.commutesPerWeek if self.commuting else 0
 
-        if(self.plan.week1Step == False and self.week == 1 ):
-            self.commute = min(self.commute, self.distance)
-        
         nonCommuteDist = max(0, self.distance - self.commute)
+        if not self.commuting and firstCommuteWeek is not None and self.week > firstCommuteWeek:
+            if self.reduced:
+                assumedCommute = round(self.plan.commutesPerRestWeek * self.plan.currentStandardCommute)
+            else:
+                assumedCommute = round(
+                    self.plan.currentStandardCommute * (self.plan.commutesPerWeek - longCommutes)
+                    + self.plan.longCommute * longCommutes
+                )
+            nonCommuteDist = max(0, self.distance - assumedCommute)
         maxLongRide = (self.plan.targetRidePercentage/100)*self.plan.targetDistance
         maxSecondRide = (self.plan.secondRidePercentageOfL/100)*maxLongRide
         
@@ -74,6 +91,7 @@ class Week():
             self.longRide = round(min(maxLongRide, nonCommuteDist - self.secondRide))
         
         self.distance = max(self.distance, (self.commute + self.longRide))
+        self.otherRiding = max(0, self.distance - self.commute - self.longRide - self.secondRide)
         
         if(self.longRide > 0 ):
             self.rides += 1
@@ -359,6 +377,8 @@ class Plan():
             return self.week1Step
         if (self.isReducedWeek(week) or self.isPlateauWeek(week)):
             return False
+        if not self.isCommuteWeek(week) and self.isCommuteWeek(week - 1):
+            return False
         if self.stepAfterRest :
             return True
         return not self.isRestWeek(week-1)
@@ -370,6 +390,23 @@ class Plan():
             end = self.targetDate - datetime.timedelta(days=self.targetDate.weekday())
             return (end - start).days // 7 + 1
         return (self.targetWeek - self.startWeek) + 1
+
+    @property
+    def firstCommuteWeek(self):
+        return next((week.week for week in self.weeks if week.commuting), None)
+
+    @property
+    def standardWeeklyCommute(self):
+        return self.currentStandardCommute * self.commutesPerWeek
+
+    @property
+    def startingWeeklyDistance(self):
+        firstCommuteWeek = self.firstCommuteWeek
+        if firstCommuteWeek is None:
+            return self.currentWeeklyDistance
+        if firstCommuteWeek > 1:
+            return self.currentWeeklyDistance + self.standardWeeklyCommute
+        return max(self.currentWeeklyDistance, self.standardWeeklyCommute)
 
     @property
     def steps(self):
@@ -411,7 +448,7 @@ class Plan():
         
     
     def plan(self):
-        self.stepDistance = ((self.targetDistance * (self.targetWeekPercentage/100))- self.currentWeeklyDistance) / (self.steps)
+        self.stepDistance = ((self.targetDistance * (self.targetWeekPercentage/100))- self.startingWeeklyDistance) / (self.steps)
         self.defaultLRStep = ((self.targetDistance * (self.targetRidePercentage/100))- self.currentLRDistance) / (self.steps)
         # print("self.steps", self.steps, "self.stepDistance", self.stepDistance)
         for week in self.weeks:

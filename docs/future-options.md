@@ -103,6 +103,15 @@ Dashboard calculations should use saved plan dates and consistent units and
 time zones. By default, compare rides with the active plan. Start with
 comparison and review, not automatic plan changes.
 
+Future integration: record a completed ride as a past Calendar event with its
+actual distance, ascent where available, and contribution to relevant targets.
+Use reviewed ride matches to update progress on the app-managed weekly and
+ride targets in Google Tasks, completing a task when its target is met, and
+update the associated Calendar events. Prevent duplicate ride events and
+double-counted rides; surface uncertain matches and incomplete data. Calendar
+events have no task-style completion checkbox, so show their progress or
+completion in their title or description instead.
+
 ### Phase 3: Adaptive planning
 
 Let the planner revise a plan from actual activity:
@@ -338,6 +347,12 @@ small set of ride and sample fields:
 - longitude and latitude
 
 ## Google Calendar options
+
+The current app can manually sync active-plan weekly, ride, and commute targets
+to the existing `Cycle Training` Google Tasks list. They are scheduled on the
+last day of each window, with the full window in their notes. Commute tasks
+include normal and long commute counts and distances. Completion and ride
+analysis are not yet automated; Calendar events described below are future work.
 
 ### `.ics` import or subscription
 

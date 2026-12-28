@@ -23,8 +23,8 @@ The core implementation is in
 The Streamlit app uses the existing planner to create a plan for a route and
 event date. Choose a route or a recorded session from the BikeComputer backups
 in Google Drive, or upload a GPX route. The app supports multiple drafts and
-one active plan. Calendar sync and the ride progress dashboard are not
-implemented yet.
+one active plan. Google Tasks sync is available; Calendar event sync and the
+ride progress dashboard are not implemented yet.
 
 With Python 3.10 or later:
 
@@ -63,6 +63,24 @@ hosted deployment needs a different authentication setup. Cached backup data
 and the authorization token are stored under
 `$XDG_DATA_HOME/cycle-training-planner/`, or
 `~/.local/share/cycle-training-planner/` when `XDG_DATA_HOME` is unset.
+
+### Google Tasks targets
+
+Enable the Google Tasks API in the same Google Cloud project and create a
+Google Tasks list named `Cycle Training`. After saving an active plan, open
+**Sync active plan to Google Tasks**, select the Desktop OAuth credentials
+JSON, and sync. The first sync requests separate permission to manage Tasks.
+Weekly totals, long rides, second rides, and commutes appear on the final day
+of their window; notes include the full window, any long-ride ascent target,
+and the counts and distances of normal and long commutes.
+
+Sync is manual and affects only the active plan. Repeating it updates existing
+app-managed tasks while preserving completion status. Tasks edited in Google
+or deleted since sync are reported as conflicts rather than overwritten.
+Targets no longer in the active plan are reported but not deleted; review
+them manually. Local sync mappings and the separate Tasks token are stored
+privately in the data directory. Keep both when moving the app. Actual-ride
+analysis, automatic completion and Calendar events are future work.
 
 Saved plans are YAML configuration files under `plans/`. `plans/default.yaml`
 points to the active plan; the remaining plan files are drafts. Saving a
@@ -162,6 +180,13 @@ The `Plan` class provides defaults and accepts these commonly used settings:
 | `maxLongCommutes` | Maximum number of long commutes per week |
 | `commutesPerRestWeek` | Commutes expected during rest weeks |
 | `nonCommuteWeeks` | Explicit no-commute weeks; a reduced week may split ride distance into a second ride when it meets `minSecondRide` |
+
+Weekly progression starts at least at the normal commuting distance. If the
+plan starts with no-commute weeks, the starting weekly distance is treated as
+other riding, and the normal commute is added when commuting resumes. Later
+no-commute weeks retain the planned weekly distance; the first such week after
+a commuting week pauses progression. Distance not allocated to commuting or
+the long and second rides is shown as other riding, without specifying rides.
 
 ## VeloHero goals
 

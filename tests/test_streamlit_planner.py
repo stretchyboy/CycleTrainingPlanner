@@ -9,10 +9,12 @@ from unittest.mock import Mock
 import pytest
 import streamlit as st
 import yaml
+from googleapiclient.errors import HttpError
+from httplib2 import Response
 from streamlit.testing.v1 import AppTest
 
 from cycle_training_planner import Plan
-from cycle_training_planner.drive import drive_service, refresh_routes_backup, refresh_sessions_backup
+from cycle_training_planner.drive import drive_service, refresh_routes_backup, refresh_sessions_backup, tasks_service
 from cycle_training_planner.plan_builder import build_plan
 from cycle_training_planner.routes import (
     Route, Session, combine_sessions, overlapping_sessions, route_from_gpx,
@@ -22,6 +24,7 @@ from cycle_training_planner.sessions import recent_weekly_distance
 from cycle_training_planner.storage import (
     default_plan_id, list_plans, load_default_plan, load_plan, save_plan,
 )
+from cycle_training_planner.tasks import planned_tasks, sync_tasks
 
 
 @pytest.fixture
@@ -326,6 +329,323 @@ def test_drive_service_reuses_saved_token_without_credentials_file(tmp_path, mon
     factory.assert_not_called()
 
 
+def test_tasks_service_uses_separate_write_scoped_authorization(tmp_path, monkeypatch):
+    config = {"installed": {
+        "client_id": "test-client", "client_secret": "test-secret",
+        "auth_uri": "https://example.com/auth", "token_uri": "https://example.com/token",
+    }}
+    credentials = Mock()
+    credentials.to_json.return_value = '{"token": "test-token"}'
+    flow = Mock()
+    flow.run_local_server.return_value = credentials
+    factory = Mock(return_value=flow)
+    monkeypatch.setattr("cycle_training_planner.drive.InstalledAppFlow.from_client_config", factory)
+    monkeypatch.setattr("cycle_training_planner.drive.build", Mock(return_value="service"))
+
+    assert tasks_service(json.dumps(config).encode(), tmp_path) == "service"
+    assert factory.call_args.args[1] == ["https://www.googleapis.com/auth/tasks"]
+    assert (tmp_path / "tasks-token.json").stat().st_mode & 0o777 == 0o600
+
+
+class FakeTaskRequest:
+    def __init__(self, action):
+        self.action = action
+        self.headers = {}
+
+    def execute(self):
+        return self.action()
+
+
+class FakeTasksService:
+    def __init__(self):
+        self.items = {}
+        self.names = [{"id": "list-1", "title": "Cycle Training"}]
+        self.insert_count = 0
+        self.patch_count = 0
+        self.etag_version = 0
+        self.precondition_failures = 0
+
+    def bump_etag(self, item):
+        self.etag_version += 1
+        item["etag"] = f'"{self.etag_version}"'
+
+    def tasklists(self):
+        return self
+
+    def tasks(self):
+        return self
+
+    def list(self, **kwargs):
+        if "tasklist" not in kwargs:
+            return FakeTaskRequest(lambda: {"items": self.names})
+        return FakeTaskRequest(lambda: {"items": [dict(item) for item in self.items.values()]})
+
+    def insert(self, tasklist, body):
+        def action():
+            self.insert_count += 1
+            for existing in self.items.values():
+                self.bump_etag(existing)
+            task = {"id": str(self.insert_count), "status": "needsAction", **body}
+            self.bump_etag(task)
+            self.items[task["id"]] = task
+            return dict(task)
+        return FakeTaskRequest(action)
+
+    def get(self, tasklist, task):
+        return FakeTaskRequest(lambda: dict(self.items[task]))
+
+    def patch(self, tasklist, task, body):
+        request = FakeTaskRequest(None)
+
+        def action():
+            if self.precondition_failures:
+                self.precondition_failures -= 1
+                self.bump_etag(self.items[task])
+            if request.headers.get("If-Match") != self.items[task].get("etag"):
+                raise HttpError(Response({"status": "412"}), b'{"error": {"message": "Precondition check failed."}}')
+            self.patch_count += 1
+            self.items[task].update(body)
+            self.bump_etag(self.items[task])
+            return dict(self.items[task])
+        request.action = action
+        return request
+
+
+@pytest.fixture
+def task_weeks():
+    return [{
+        "week": 1, "start": "2027-01-04", "end": "2027-01-10",
+        "distance_km": 100, "long_ride_km": 60, "long_ride_ascent_m": 500,
+        "second_ride_km": 25, "commute_km": 15, "other_riding_km": 0,
+        "standard_commute_count": 1, "standard_commute_km": 7,
+        "long_commute_count": 1, "long_commute_km": 8,
+    }]
+
+
+def test_tasks_sync_is_repeatable_and_preserves_completion(tmp_path, task_weeks):
+    service = FakeTasksService()
+    targets = planned_tasks("plan.yaml", "Test", task_weeks)
+    assert len(targets) == 4
+    long_ride = targets["plan.yaml|2027-01-04|long"]
+    assert long_ride["due"] == "2027-01-10T00:00:00.000Z"
+    assert "Window: 2027-01-08 to 2027-01-10" in long_ride["notes"]
+    assert "Ascent target: 500 m" in long_ride["notes"]
+    commute = targets["plan.yaml|2027-01-04|commute"]
+    assert commute["due"] == "2027-01-08T00:00:00.000Z"
+    assert "Window: 2027-01-04 to 2027-01-08" in commute["notes"]
+    assert "Normal commutes: 1 x 7 km" in commute["notes"]
+    assert "Long commutes: 1 x 8 km" in commute["notes"]
+    assert sync_tasks(service, tmp_path, targets) == (4, 0, 0)
+    service.items["2"]["status"] = "completed"
+    assert sync_tasks(service, tmp_path, targets) == (0, 0, 0)
+
+    task_weeks[0]["long_ride_km"] = 65
+    targets = planned_tasks("plan.yaml", "Test", task_weeks)
+    assert sync_tasks(service, tmp_path, targets) == (0, 1, 0)
+    assert service.items["2"]["status"] == "completed"
+    assert "65 km" in service.items["2"]["title"]
+    assert (tmp_path / "tasks-sync.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_tasks_sync_reports_conflicts_and_missing_targets(tmp_path, task_weeks):
+    service = FakeTasksService()
+    targets = planned_tasks("plan.yaml", "Test", task_weeks)
+    sync_tasks(service, tmp_path, targets)
+    service.items["1"]["notes"] += "\nManual edit"
+    with pytest.raises(ValueError, match="edited in Google Tasks"):
+        sync_tasks(service, tmp_path, targets)
+    assert service.insert_count == 4
+    assert service.patch_count == 0
+
+    service.items["1"]["notes"] = targets["plan.yaml|2027-01-04|weekly"]["notes"]
+    service.items["2"]["deleted"] = True
+    with pytest.raises(ValueError, match="missing or deleted"):
+        sync_tasks(service, tmp_path, targets)
+
+
+def test_tasks_sync_recovers_created_tasks_and_leaves_old_targets(tmp_path, task_weeks):
+    service = FakeTasksService()
+    targets = planned_tasks("plan.yaml", "Test", task_weeks)
+    first = next(iter(targets.values()))
+    service.insert(tasklist="list-1", body=first).execute()
+    assert sync_tasks(service, tmp_path, targets) == (3, 0, 0)
+
+    task_weeks[0]["second_ride_km"] = 0
+    targets = planned_tasks("plan.yaml", "Test", task_weeks)
+    assert sync_tasks(service, tmp_path, targets) == (0, 0, 1)
+    assert len(service.items) == 4
+
+
+def test_commute_targets_reflect_progression_rest_and_holidays(settings, route):
+    settings.update(
+        event_date="2027-01-31", currentWeeklyDistance=25,
+        currentStandardCommute=7, longCommute=15, maxLongCommutes=2,
+        commutesPerWeek=10, commutesPerRestWeek=8, restWeeks=[3],
+        nonCommuteWeeks=[4], week1Step=False, stepAfterRest=True,
+    )
+    weeks = build_plan(settings, route)
+    targets = planned_tasks("plan.yaml", "Test", weeks)
+
+    first = targets["plan.yaml|2026-12-21|commute"]
+    assert "Distance target: 70 km" in first["notes"]
+    assert "Normal commutes: 10 x 7 km" in first["notes"]
+
+    normal = targets["plan.yaml|2026-12-28|commute"]
+    assert "Normal commutes: 9 x 7 km" in normal["notes"]
+    assert "Long commutes: 1 x 15 km" in normal["notes"]
+    assert "Distance target: 78 km" in normal["notes"]
+
+    reduced = targets["plan.yaml|2027-01-04|commute"]
+    assert "Normal commutes: 8 x 7 km" in reduced["notes"]
+    assert "Long commutes: 0 x 15 km" in reduced["notes"]
+    assert "plan.yaml|2027-01-11|commute" not in targets
+
+
+def test_progression_builds_from_initial_no_commute_week(settings, route):
+    settings.update(
+        event_date="2027-05-09", currentWeeklyDistance=24, currentLRDistance=0,
+        currentStandardCommute=7, longCommute=15, maxLongCommutes=0,
+        commutesPerWeek=10, commutesPerRestWeek=8, restCycleWeeks=4,
+        nonCommuteWeeks=[1, 7], week1Step=False,
+    )
+    weeks = build_plan(settings, route)
+
+    assert (weeks[0]["distance_km"], weeks[0]["commute_km"], weeks[0]["long_ride_km"]) == (24, 0, 24)
+    assert weeks[1]["commute_km"] == 70
+    assert 24 <= weeks[1]["long_ride_km"] <= 35
+    assert weeks[6]["commute_km"] == 0
+    assert weeks[6]["distance_km"] == weeks[5]["distance_km"]
+    assert weeks[6]["long_ride_km"] == weeks[5]["long_ride_km"]
+    assert weeks[6]["second_ride_km"] == weeks[5]["second_ride_km"]
+    assert weeks[6]["other_riding_km"] == 70
+    holiday_task = planned_tasks("plan.yaml", "Test", weeks)["plan.yaml|2027-02-01|weekly"]
+    assert "Other riding, not assigned to a specific ride: 70 km" in holiday_task["notes"]
+
+
+def test_only_first_week_of_later_holiday_pauses_progression(settings, route):
+    settings.update(
+        event_date="2027-03-07", currentWeeklyDistance=100,
+        currentStandardCommute=7, commutesPerWeek=10, maxLongCommutes=0,
+        nonCommuteWeeks=[4, 5], restCycleWeeks=100, week1Step=False,
+    )
+    weeks = build_plan(settings, route)
+    assert weeks[3]["distance_km"] == weeks[2]["distance_km"]
+    assert weeks[3]["long_ride_km"] == weeks[2]["long_ride_km"]
+    assert weeks[4]["distance_km"] > weeks[3]["distance_km"]
+
+
+def test_progression_keeps_initial_holidays_and_no_commute_plans_reasonable(settings, route):
+    settings.update(
+        event_date="2027-02-14", currentWeeklyDistance=24,
+        currentStandardCommute=7, commutesPerWeek=10, maxLongCommutes=0,
+        nonCommuteWeeks=[1, 2], restCycleWeeks=100, week1Step=False,
+    )
+    weeks = build_plan(settings, route)
+    assert weeks[0]["distance_km"] == 24
+    assert 24 < weeks[1]["distance_km"] < 50
+    assert weeks[2]["commute_km"] == 70
+
+    settings["nonCommuteWeeks"] = list(range(1, len(weeks) + 1))
+    weeks = build_plan(settings, route)
+    assert weeks[0]["distance_km"] == 24
+    assert all(week["commute_km"] == 0 for week in weeks)
+    assert weeks[-2]["distance_km"] == 150
+
+
+def test_sync_adds_commute_without_duplicating_existing_targets(tmp_path, task_weeks):
+    service = FakeTasksService()
+    targets = planned_tasks("plan.yaml", "Test", task_weeks)
+    old_targets = {key: value for key, value in targets.items() if not key.endswith("|commute")}
+    assert sync_tasks(service, tmp_path, old_targets) == (3, 0, 0)
+    assert sync_tasks(service, tmp_path, targets) == (1, 0, 0)
+    assert sync_tasks(service, tmp_path, targets) == (0, 0, 0)
+
+
+def test_tasks_sync_refreshes_etags_after_inserting_another_task(tmp_path, task_weeks):
+    service = FakeTasksService()
+    full_targets = planned_tasks("plan.yaml", "Test", task_weeks)
+    original = {key: value for key, value in full_targets.items() if not key.endswith("|second")}
+    assert sync_tasks(service, tmp_path, original) == (3, 0, 0)
+
+    task_weeks[0]["commute_km"] = 16
+    task_weeks[0]["long_commute_km"] = 9
+    targets = planned_tasks("plan.yaml", "Test", task_weeks)
+    assert sync_tasks(service, tmp_path, targets) == (1, 1, 0)
+    assert service.items["3"]["title"].endswith("16 km")
+    assert sync_tasks(service, tmp_path, targets) == (0, 0, 0)
+
+
+def test_tasks_sync_rechecks_after_precondition_failure(tmp_path, task_weeks):
+    service = FakeTasksService()
+    sync_tasks(service, tmp_path, planned_tasks("plan.yaml", "Test", task_weeks))
+    task_weeks[0]["long_ride_km"] = 65
+    service.precondition_failures = 1
+    assert sync_tasks(service, tmp_path, planned_tasks("plan.yaml", "Test", task_weeks)) == (0, 1, 0)
+
+
+def test_tasks_sync_reports_repeated_precondition_failures(tmp_path, task_weeks):
+    service = FakeTasksService()
+    sync_tasks(service, tmp_path, planned_tasks("plan.yaml", "Test", task_weeks))
+    task_weeks[0]["long_ride_km"] = 65
+    service.precondition_failures = 2
+    with pytest.raises(ValueError, match="changed while syncing"):
+        sync_tasks(service, tmp_path, planned_tasks("plan.yaml", "Test", task_weeks))
+    assert service.patch_count == 0
+
+
+def test_tasks_sync_does_not_update_without_an_etag(tmp_path, task_weeks):
+    service = FakeTasksService()
+    sync_tasks(service, tmp_path, planned_tasks("plan.yaml", "Test", task_weeks))
+    del service.items["2"]["etag"]
+    task_weeks[0]["long_ride_km"] = 65
+    with pytest.raises(ValueError, match="cannot safely update"):
+        sync_tasks(service, tmp_path, planned_tasks("plan.yaml", "Test", task_weeks))
+    assert service.patch_count == 0
+
+
+def test_tasks_sync_rejects_manual_edit_between_listing_and_update(tmp_path, task_weeks, monkeypatch):
+    service = FakeTasksService()
+    sync_tasks(service, tmp_path, planned_tasks("plan.yaml", "Test", task_weeks))
+    task_weeks[0]["long_ride_km"] = 65
+    original_get = service.get
+
+    def edit_before_get(tasklist, task):
+        service.items[task]["notes"] += "\nManual edit"
+        service.bump_etag(service.items[task])
+        return original_get(tasklist, task)
+
+    monkeypatch.setattr(service, "get", edit_before_get)
+    with pytest.raises(ValueError, match="edited in Google Tasks"):
+        sync_tasks(service, tmp_path, planned_tasks("plan.yaml", "Test", task_weeks))
+    assert service.patch_count == 0
+
+
+def test_tasks_sync_rejects_ambiguous_list(tmp_path, task_weeks):
+    service = FakeTasksService()
+    service.names.append({"id": "list-2", "title": "Cycle Training"})
+    with pytest.raises(ValueError, match="found 2"):
+        sync_tasks(service, tmp_path, planned_tasks("plan.yaml", "Test", task_weeks))
+    assert not service.items
+
+
+def test_streamlit_syncs_only_active_plan_targets(tmp_path, monkeypatch, settings, route):
+    plans_dir = tmp_path / "plans"
+    save_plan(plans_dir, settings["planName"], {"settings": settings, "route": route}, active=True)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("CYCLE_PLANNER_PLANS_DIR", str(plans_dir))
+    service = FakeTasksService()
+    authorize = Mock(return_value=service)
+    monkeypatch.setattr("cycle_training_planner.drive.tasks_service", authorize)
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30).run()
+    next(button for button in app.button if button.label == "Sync active plan to Google Tasks").click().run()
+
+    assert not app.exception
+    assert any("Google Tasks synced:" in item.value for item in app.success)
+    assert authorize.call_count == 1
+    assert service.items
+    assert any("Commute" in item["title"] for item in service.items.values())
+
+
 def test_streamlit_refresh_uses_chosen_credentials(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("CYCLE_PLANNER_PLANS_DIR", str(tmp_path / "plans"))
@@ -556,6 +876,9 @@ def test_streamlit_generates_and_saves_default_plan(tmp_path, monkeypatch):
     assert not app.error
     assert any("Target ascent: 500 m" in item.value for item in app.markdown)
     assert "long_ride_ascent_m" in app.dataframe[0].value.columns
+    displayed = app.dataframe[0].proto.column_order
+    assert "long_commute_count" in displayed
+    assert not {"standard_commute_count", "standard_commute_km", "long_commute_km"} & set(displayed)
     next(button for button in app.button if button.label == "Set active (not synced)").click().run()
     assert not app.exception
     plan = load_default_plan(tmp_path / "plans")

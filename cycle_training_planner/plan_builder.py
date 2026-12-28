@@ -65,9 +65,14 @@ def build_plan(settings, route):
             "end": week.weekEnd.date().isoformat(),
             "distance_km": week.distance,
             "commute_km": week.commute,
+            "standard_commute_count": week.standardCommutes,
+            "standard_commute_km": plan.currentStandardCommute,
+            "long_commute_count": week.longCommutes,
+            "long_commute_km": plan.longCommute,
             "long_ride_km": week.longRide,
             "long_ride_ascent_m": week.longRideAscent,
             "second_ride_km": week.secondRide,
+            "other_riding_km": week.otherRiding,
             "reduced": week.reduced,
         }
         for week in weeks
