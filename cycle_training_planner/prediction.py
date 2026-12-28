@@ -1,15 +1,14 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from math import isfinite
+from math import floor, isfinite
 
 from .progress import overlapping_rides
 
 
 RECENT_DAYS = 90
-SECTION_DISTANCE_KM = 0.2
-MIN_EVENT_STOP_SAMPLES = 3
-MIN_EVENT_TRACK_COVERAGE = 0.5
+DEFAULT_LUNCH_STOP_MINUTES = 30
+LATER_MEAL_STOP_MINUTES = 30
 
 
 @dataclass(frozen=True)
@@ -21,7 +20,6 @@ class FinishTimePrediction:
     speed_basis: str
     speed_ride_count: int
     stop_basis: str
-    event_stop_ride_count: int
     confidence: str
     notes: tuple
 
@@ -60,7 +58,76 @@ def _route_comparable_ids(candidate_ids, rides_by_id, route_ascent_per_km):
     return (comparable, True) if comparable else (candidate_ids, False)
 
 
-def predict_elapsed_time(route, rides, sections, today=None, now=None, excluded_session_ids=()):
+def _route_matched_ids(candidate_ids, rides_by_id, distance_km, ascent_m):
+    if ascent_m is None:
+        return []
+    distance_tolerance = distance_km * 0.05
+    ascent_tolerance = max(50, ascent_m * 0.10)
+    return [
+        session_id for session_id in candidate_ids
+        if rides_by_id[session_id].distance_km is not None
+        and rides_by_id[session_id].ascent_m is not None
+        and abs(rides_by_id[session_id].distance_km - distance_km) <= distance_tolerance
+        and abs(rides_by_id[session_id].ascent_m - ascent_m) <= ascent_tolerance
+    ]
+
+
+def _planned_stop_allowance(
+    distance_km,
+    moving_hours,
+    moving_speed_kph,
+    elapsed_speed_includes_stops,
+    lunch_stop_minutes,
+):
+    meal_stops = []
+    if distance_km >= 100 and lunch_stop_minutes:
+        meal_stops.append((80, lunch_stop_minutes, "lunch"))
+    if distance_km >= 200:
+        meal_stops.append((160, LATER_MEAL_STOP_MINUTES, "meal"))
+
+    meal_hours = sum(minutes for _, minutes, _ in meal_stops) / 60
+    short_break_count = 0
+    if not elapsed_speed_includes_stops:
+        final_break_hour = floor(moving_hours - 0.25)
+        meal_windows = [
+            (
+                distance / moving_speed_kph - 0.5,
+                distance / moving_speed_kph + minutes / 60,
+            )
+            for distance, minutes, _ in meal_stops
+        ]
+        short_break_count = sum(
+            not any(start <= hour <= end for start, end in meal_windows)
+            for hour in range(1, max(0, final_break_hour) + 1)
+        )
+
+    stop_hours = meal_hours + short_break_count * 5 / 60
+    if not elapsed_speed_includes_stops:
+        short_basis = (
+            f"{short_break_count} discrete 5-minute short break(s), skipping the final "
+            "15 minutes and breaks shortly before or during a meal"
+        )
+    else:
+        short_basis = "routine stops are included in the elapsed-speed fallback"
+    if meal_stops:
+        meal_basis = ", ".join(
+            f"{minutes}-minute {kind} stop around {distance} km"
+            for distance, minutes, kind in meal_stops
+        )
+    else:
+        meal_basis = "no planned meal stop"
+    return stop_hours, f"{short_basis}; {meal_basis}."
+
+
+def predict_elapsed_time(
+    route,
+    rides,
+    sections,
+    today=None,
+    now=None,
+    excluded_session_ids=(),
+    lunch_stop_minutes=DEFAULT_LUNCH_STOP_MINUTES,
+):
     distance_km = route.get("distance_km")
     ascent_m = route.get("ascent_m")
     if not isinstance(distance_km, (int, float)) or not isfinite(distance_km) or distance_km <= 0:
@@ -69,6 +136,8 @@ def predict_elapsed_time(route, rides, sections, today=None, now=None, excluded_
         not isinstance(ascent_m, (int, float)) or not isfinite(ascent_m) or ascent_m < 0
     ):
         raise ValueError("The route ascent must be a non-negative number or unavailable.")
+    if type(lunch_stop_minutes) is not int or lunch_stop_minutes < 0:
+        raise ValueError("The lunch stop length must be a non-negative whole number of minutes.")
 
     today = today or date.today()
     now = now or datetime.now().astimezone()
@@ -108,7 +177,10 @@ def predict_elapsed_time(route, rides, sections, today=None, now=None, excluded_
         if ride.start.date() >= cutoff
     ]
     route_ascent_per_km = ascent_m / distance_km if ascent_m is not None else None
-    notes = ["No route grade profile is available; route difficulty is matched using total ascent per kilometre."]
+    notes = [
+        "The route has no full grade profile, so training rides are matched by distance and "
+        "ascent when close, otherwise by total ascent per kilometre."
+    ]
     used_recent_sections = bool(recent_section_ids)
 
     if recent_section_ids:
@@ -139,16 +211,26 @@ def predict_elapsed_time(route, rides, sections, today=None, now=None, excluded_
             ]
             speed_quantile = 0.10
             speed_basis = "lower-decile historical elapsed speed; GPS gradient sections are unavailable"
-            notes.append("No recent ride speeds are available; a slower historical elapsed pace is used.")
+            notes.append(
+                "No recent ride speeds are available; a slower historical elapsed pace is used."
+            )
 
-    speed_candidates, matched_route_difficulty = _route_comparable_ids(
-        speed_candidates, valid_rides, route_ascent_per_km
+    route_matches = _route_matched_ids(
+        speed_candidates, valid_rides, distance_km, ascent_m
     )
-    if not matched_route_difficulty:
-        if route_ascent_per_km is None:
-            notes.append("Route ascent is unavailable, so the estimate cannot match rides by climbing difficulty.")
-        else:
-            notes.append("No recorded ride matched or exceeded this route's ascent per kilometre; a cautious lower-tail pace is used.")
+    if route_matches:
+        speed_candidates = route_matches
+        matched_route_difficulty = True
+        speed_basis = f"{speed_basis}; similar distance and ascent prioritized"
+    else:
+        speed_candidates, matched_route_difficulty = _route_comparable_ids(
+            speed_candidates, valid_rides, route_ascent_per_km
+        )
+        if not matched_route_difficulty:
+            if route_ascent_per_km is None:
+                notes.append("Route ascent is unavailable, so the estimate cannot match rides by climbing difficulty.")
+            else:
+                notes.append("No recorded ride matched or exceeded this route's ascent per kilometre; a cautious lower-tail pace is used.")
 
     if section_ids:
         candidate_speeds = [section_speeds[session_id] for session_id in speed_candidates]
@@ -162,43 +244,17 @@ def predict_elapsed_time(route, rides, sections, today=None, now=None, excluded_
         return None
 
     moving_hours = distance_km / moving_speed
-    planned_stops = moving_hours * 5 / 60
-    if distance_km >= 100:
-        planned_stops += 0.5
-    if distance_km >= 200:
-        planned_stops += 0.5
-
-    event_stop_rates = []
-    for session_id, ride in valid_rides.items():
-        if (
-            ride.category.strip().casefold() != "event"
-            or session_id not in section_speeds
-            or session_id not in section_ids
-        ):
-            continue
-        coverage = min(
-            1.0, section_stats[session_id][1] * SECTION_DISTANCE_KM / ride.distance_km
-        )
-        if coverage < MIN_EVENT_TRACK_COVERAGE:
-            continue
-        ride_moving_hours = ride.distance_km / section_speeds[session_id]
-        ride_elapsed_hours = ride.elapsed_ms / 3_600_000
-        if ride_moving_hours > 0 and ride_elapsed_hours > ride_moving_hours:
-            event_stop_rates.append((ride_elapsed_hours - ride_moving_hours) / ride_moving_hours * 60)
-
-    if len(event_stop_rates) >= MIN_EVENT_STOP_SAMPLES:
-        event_stop_rate = _quantile(event_stop_rates, 0.75)
-        event_stops = moving_hours * event_stop_rate / 60
-        stop_hours = max(planned_stops, event_stops)
-        stop_basis = "the larger of the planned breaks and the upper-quartile Event-record stop rate"
-        stop_ride_count = len(event_stop_rates)
-    else:
-        stop_hours = planned_stops
-        stop_basis = "5 minutes per moving hour, plus lunch and tea stops"
-        stop_ride_count = len(event_stop_rates)
+    stop_hours, stop_basis = _planned_stop_allowance(
+        distance_km,
+        moving_hours,
+        moving_speed,
+        not bool(section_ids),
+        lunch_stop_minutes,
+    )
+    if not section_ids:
         notes.append(
-            "Fewer than three Event rides had enough GPS data to estimate stop time; "
-            "the planned break allowance is used."
+            "Elapsed-speed fallback already includes routine stops; no additional short-break "
+            "time is added."
         )
 
     if not used_recent_sections or len(speed_candidates) < 3 or not matched_route_difficulty or not section_ids:
@@ -214,7 +270,6 @@ def predict_elapsed_time(route, rides, sections, today=None, now=None, excluded_
         speed_basis=speed_basis,
         speed_ride_count=len(speed_candidates),
         stop_basis=stop_basis,
-        event_stop_ride_count=stop_ride_count,
         confidence=confidence,
         notes=tuple(notes),
     )

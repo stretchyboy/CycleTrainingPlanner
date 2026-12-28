@@ -111,6 +111,19 @@ backup. Plan creation and editing remain available on a separate tab:
 Dashboard calculations use saved plan dates, local ride dates and consistent
 units. They compare rides with the active plan without changing it.
 
+The daily review can suggest a saved route for the next upcoming Long Ride or
+Second Ride target. It maps frequent non-commute starts and morning commute
+origins and destinations; choose one and confirm it before searching. The
+nearby-start radius defaults to 0.5 km and is adjustable. The inferred point
+is not saved by the planner; Carto receives the approximate map area to provide
+tiles. Routes with titles starting “Home” get a small ranking preference, and
+matching recorded sessions are also offered as possible BikeComputer guide
+rides. Route data comes from local backups; the feature does not refresh or
+modify them. Suggestions include moving-time, break-allowance and elapsed-time
+estimates from the event prediction model, along with confidence and speed
+basis. A recorded session is excluded from the data used to predict its own
+guide-ride time.
+
 #### Ride matching and task completion
 
 Match rides to their plan week using their BikeComputer category:
@@ -180,8 +193,16 @@ metrics are available. The app should not invent data that is absent.
 
 The planner now provides an initial elapsed finish-time estimate for the
 selected route. It uses recent gradient-section speeds where available, a
-conservative fallback when those are stale or unavailable, and a planned stop
-allowance refined by completed Event rides.
+prefers completed rides with similar distance and ascent when available, falls
+back to a conservative ascent-per-kilometre comparison otherwise, and uses a
+conservative speed fallback when gradient data is stale or unavailable. The
+planned stop allowance includes discrete five-minute stops at whole moving-hour
+points, skipping stops near a meal or finish, and meal stops around 80 km and
+160 km on rides of at least 100 km and 200 km respectively. The 80 km lunch
+defaults to 30 minutes and can be overridden per saved plan; the later meal
+remains 30 minutes. When elapsed-speed fallback is used, routine stops are
+already included in the pace and no additional hourly short stops are added;
+Event rides do not increase the stop allowance.
 
 Default to the active plan's route, with the option to choose another. Use
 relevant past rides to estimate progress and arrival times, showing uncertainty
@@ -628,6 +649,8 @@ The application should distinguish its own data from third-party exports:
 - [x] Manually sync active-plan weekly, long-ride, second-ride and commute
   targets to Google Tasks.
 - [x] Make recent rides and planned-versus-actual progress the main screen.
+- [x] Suggest a nearby saved route for the next ride target, with confirmation
+  of the inferred recent ride-start area.
 - [x] Match rides by week and category; complete met tasks on explicit sync.
 - [x] Create one Calendar event per new ride without updating existing events.
 - [x] Add ride reporting and visualisation before building predictions.

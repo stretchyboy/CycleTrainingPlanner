@@ -16,6 +16,7 @@ from cycle_training_planner import Plan
 from cycle_training_planner.dashboard import show_dashboard, show_event_prediction
 from cycle_training_planner.drive import drive_service, refresh_routes_backup, refresh_sessions_backup, tasks_service
 from cycle_training_planner.plan_builder import FRACTIONAL_SETTINGS, build_plan
+from cycle_training_planner.prediction import DEFAULT_LUNCH_STOP_MINUTES
 from cycle_training_planner.routes import (
     Route, Session, combine_sessions, overlapping_sessions, route_from_gpx,
     routes_from_backup, sessions_from_backup,
@@ -306,7 +307,13 @@ with plan_tab:
         if route.source == "BikeComputer sessions backup" and route.source_id and route.source_id.isdigit():
             excluded_session_ids.add(int(route.source_id))
         show_event_prediction(
-            route, DATA_DIR / "backuped_sessions.db", excluded_session_ids,
+            route,
+            DATA_DIR / "backuped_sessions.db",
+            excluded_session_ids,
+            st.session_state.get(
+                f"lunchStopMinutes_{version}",
+                defaults.get("lunchStopMinutes", DEFAULT_LUNCH_STOP_MINUTES),
+            ),
         )
 
     st.header("2. Plan settings")
@@ -404,6 +411,19 @@ with plan_tab:
                     help="Plan-relative week numbers; overrides the rest cycle.",
                 )
                 st.caption("The existing planner applies the reduced-week percentage to taper weeks too.")
+        with st.expander("Route prediction stops"):
+            settings["lunchStopMinutes"] = st.number_input(
+                "Lunch stop length (minutes)",
+                min_value=0,
+                value=defaults.get("lunchStopMinutes", DEFAULT_LUNCH_STOP_MINUTES),
+                step=5,
+                key=f"lunchStopMinutes_{version}",
+                help=(
+                    "Applies to the planned lunch around 80 km. The additional meal stop "
+                    "around 160 km remains 30 minutes."
+                ),
+            )
+            st.caption("The default lunch is 30 minutes; increase it for rides with a longer café stop.")
         with st.expander("Commuting"):
             left, right = st.columns(2)
             with left:

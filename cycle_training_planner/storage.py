@@ -10,6 +10,7 @@ import yaml
 
 from .cycle_training_planner import DEFAULT_ASCENT_PERCENTAGE
 from .plan_builder import FRACTIONAL_SETTINGS
+from .prediction import DEFAULT_LUNCH_STOP_MINUTES
 
 
 def _read_yaml(path):
@@ -42,6 +43,7 @@ def _read_plan(path):
         raise ValueError(f"{path.name} is not a valid plan configuration.")
     settings = plan["settings"]
     settings.setdefault("ascentPercentage", DEFAULT_ASCENT_PERCENTAGE)
+    settings.setdefault("lunchStopMinutes", DEFAULT_LUNCH_STOP_MINUTES)
     required = {
         "start_date", "event_date", "currentWeeklyDistance", "currentLRDistance",
         "targetWeekPercentage", "targetRidePercentage", "secondRidePercentageOfL",
@@ -49,6 +51,7 @@ def _read_plan(path):
         "taperWeeks", "plateauWeeks", "week1Step", "stepAfterRest",
         "commutesPerWeek", "commutesPerRestWeek", "currentStandardCommute",
         "longCommute", "maxLongCommutes", "nonCommuteWeeks", "ascentPercentage",
+        "lunchStopMinutes",
     }
     if not required.issubset(settings):
         raise ValueError(f"{path.name} is missing planning settings: {', '.join(sorted(required - settings.keys()))}.")

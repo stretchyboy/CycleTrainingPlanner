@@ -36,10 +36,69 @@ def test_prediction_uses_recent_conservative_speed_matched_by_ascent_and_planned
 
     assert estimate.moving_speed_kph == 10
     assert estimate.moving_hours == 10
-    assert estimate.stop_hours == pytest.approx(80 / 60)
-    assert estimate.elapsed_hours == pytest.approx(11 + 20 / 60)
+    assert estimate.stop_hours == pytest.approx(70 / 60)
+    assert estimate.elapsed_hours == pytest.approx(11 + 10 / 60)
+    assert "8 discrete 5-minute short break(s)" in estimate.stop_basis
+    assert "30-minute lunch stop around 80 km" in estimate.stop_basis
     assert "last 90 days" in estimate.speed_basis
     assert estimate.confidence == "Low"
+
+
+def test_lunch_stop_duration_is_configurable_and_later_meal_stays_30_minutes():
+    today = date(2026, 12, 28)
+    rides = [ride(1, "Training", 5, 100, 1000, 6, today)]
+
+    estimate = predict_elapsed_time(
+        {"distance_km": 200, "ascent_m": 2000}, rides, samples(1, 20),
+        today=today,
+        now=datetime.combine(today + timedelta(days=1), time.min).astimezone(),
+        lunch_stop_minutes=60,
+    )
+
+    assert estimate.stop_hours == pytest.approx((60 + 30 + 30) / 60)
+    assert "60-minute lunch stop around 80 km" in estimate.stop_basis
+    assert "30-minute meal stop around 160 km" in estimate.stop_basis
+
+
+def test_close_distance_and_ascent_ride_takes_priority_over_steeper_short_rides():
+    today = date(2026, 12, 28)
+    rides = [
+        ride(1, "Long ride", 1, 25.5, 313, 89 / 60, today),
+        ride(2, "Commuting", 2, 8, 156, 1, today),
+        ride(3, "Commuting", 3, 7.4, 106, 0.85, today),
+        ride(4, "Commuting", 4, 11.8, 154, 0.92, today),
+        ride(5, "Commuting", 5, 4.5, 73, 0.35, today),
+    ]
+    sections = (
+        samples(1, 17.74, 122)
+        + samples(2, 13.16, 31)
+        + samples(3, 11.64, 34)
+        + samples(4, 15.23, 53)
+        + samples(5, 14.04, 20)
+    )
+
+    estimate = predict_elapsed_time(
+        {"distance_km": 26.1, "ascent_m": 311}, rides, sections,
+        today=today, now=datetime.combine(today + timedelta(days=1), time.min).astimezone(),
+    )
+
+    assert estimate.moving_speed_kph == pytest.approx(17.74)
+    assert estimate.moving_hours == pytest.approx(26.1 / 17.74)
+    assert estimate.speed_ride_count == 1
+    assert "similar distance and ascent prioritized" in estimate.speed_basis
+
+
+def test_prediction_rejects_invalid_lunch_stop_duration():
+    today = date(2026, 12, 28)
+    rides = [ride(1, "Training", 5, 100, 1000, 6, today)]
+
+    with pytest.raises(ValueError, match="non-negative whole number"):
+        predict_elapsed_time(
+            {"distance_km": 100, "ascent_m": 1000}, rides, samples(1, 20),
+            today=today,
+            now=datetime.combine(today + timedelta(days=1), time.min).astimezone(),
+            lunch_stop_minutes=-5,
+        )
 
 
 def test_stale_gradient_speeds_use_the_slower_historical_lower_decile():
@@ -61,7 +120,7 @@ def test_stale_gradient_speeds_use_the_slower_historical_lower_decile():
     assert estimate.confidence == "Low"
 
 
-def test_event_stop_history_can_increase_planned_break_allowance():
+def test_event_stop_history_does_not_change_the_planned_break_allowance():
     today = date(2026, 12, 28)
     rides = [ride(1, "Training", 5, 100, 1000, 6, today)]
     sections = samples(1, 20)
@@ -75,13 +134,28 @@ def test_event_stop_history_can_increase_planned_break_allowance():
     )
 
     assert estimate.moving_hours == 10
-    assert estimate.stop_hours == 10
-    assert estimate.elapsed_hours == 20
-    assert estimate.event_stop_ride_count == 3
-    assert "Event-record" in estimate.stop_basis
+    assert estimate.stop_hours == pytest.approx(95 / 60)
+    assert estimate.elapsed_hours == pytest.approx(10 + 95 / 60)
+    assert "Event" not in estimate.stop_basis
+    assert "30-minute lunch stop around 80 km" in estimate.stop_basis
+    assert "30-minute meal stop around 160 km" in estimate.stop_basis
 
 
-def test_missing_gradient_sections_use_pessimistic_elapsed_speed_and_breaks():
+def test_short_breaks_are_discrete_and_skip_the_final_15_minutes():
+    today = date(2026, 12, 28)
+    rides = [ride(1, "Training", 5, 100, 1000, 6, today)]
+
+    estimate = predict_elapsed_time(
+        {"distance_km": 30.25, "ascent_m": 302.5}, rides, samples(1, 15),
+        today=today, now=datetime.combine(today + timedelta(days=1), time.min).astimezone(),
+    )
+
+    assert estimate.moving_hours == pytest.approx(30.25 / 15)
+    assert estimate.stop_hours == pytest.approx(5 / 60)
+    assert "1 discrete 5-minute short break(s)" in estimate.stop_basis
+
+
+def test_missing_gradient_sections_avoid_adding_stops_to_elapsed_speed():
     today = date(2026, 12, 28)
     rides = [
         ride(1, "Training", 10, 100, 1000, 5, today),
@@ -94,9 +168,11 @@ def test_missing_gradient_sections_use_pessimistic_elapsed_speed_and_breaks():
     )
 
     assert estimate.moving_speed_kph == pytest.approx(17)
-    assert estimate.stop_hours >= 1.5
+    assert estimate.stop_hours == 1
     assert "elapsed speed" in estimate.speed_basis
     assert any("GPS gradient sections" in note for note in estimate.notes)
+    assert any("no additional short-break time" in note for note in estimate.notes)
+    assert "routine stops are included" in estimate.stop_basis
     assert estimate.confidence == "Low"
 
 
@@ -162,3 +238,12 @@ def test_plan_page_shows_an_elapsed_estimate_when_gradient_tracks_are_unavailabl
     assert "Estimated moving time" in metrics
     assert "Break and meal allowance" in metrics
     assert any("GPS gradient data is unavailable" in item.value for item in app.warning)
+    lunch_input = next(
+        field for field in app.number_input
+        if field.label == "Lunch stop length (minutes)"
+    )
+    assert lunch_input.value == 30
+    lunch_input.set_value(60)
+    next(button for button in app.button if button.label == "Generate plan").click().run()
+    assert not app.exception
+    assert any("60-minute lunch stop around 80 km" in item.value for item in app.caption)

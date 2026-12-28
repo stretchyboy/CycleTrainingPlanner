@@ -18,6 +18,7 @@ from cycle_training_planner.calendar_sync import calendar_start_date, sync_ride_
 from cycle_training_planner.drive import drive_service, refresh_routes_backup, refresh_sessions_backup, tasks_service
 from cycle_training_planner.plan_builder import build_plan
 from cycle_training_planner.progress import Ride, completed_target_keys, rides_from_backup, week_progress
+from cycle_training_planner.route_suggestions import next_riding_target
 from cycle_training_planner.routes import (
     Route, Session, combine_sessions, overlapping_sessions, route_from_gpx,
     routes_from_backup, sessions_from_backup,
@@ -44,6 +45,7 @@ def settings():
     result.update(
         planName="Test event", start_date="2026-12-21", event_date="2027-01-17",
         restCycleWeeks=100, taperWeeks=1, plateauWeeks=0, maxLongCommutes=0,
+        lunchStopMinutes=30,
     )
     return result
 
@@ -238,6 +240,7 @@ def test_yaml_drafts_active_selector_and_active_copy(tmp_path, settings, route):
 def test_legacy_plan_defaults_to_new_climb_percentage(tmp_path, settings, route):
     legacy_settings = settings.copy()
     legacy_settings.pop("ascentPercentage")
+    legacy_settings.pop("lunchStopMinutes")
     plan_id = save_plan(
         tmp_path, settings["planName"],
         {"settings": legacy_settings, "route": route},
@@ -245,6 +248,7 @@ def test_legacy_plan_defaults_to_new_climb_percentage(tmp_path, settings, route)
 
     loaded_settings = load_plan(tmp_path, plan_id)[2]["settings"]
     assert loaded_settings["ascentPercentage"] == 150
+    assert loaded_settings["lunchStopMinutes"] == 30
 
 
 def test_hand_edited_unquoted_yaml_dates(settings, route, tmp_path):
@@ -981,6 +985,12 @@ def test_streamlit_generates_and_saves_default_plan(tmp_path, monkeypatch):
         if field.label == "Climb target (% of each task's route-based ascent)"
     )
     assert climb_input.value == 150
+    lunch_input = next(
+        field for field in app.number_input
+        if field.label == "Lunch stop length (minutes)"
+    )
+    assert lunch_input.value == 30
+    lunch_input.set_value(60)
     next(button for button in app.button if button.label == "Generate plan").click().run()
     assert not app.exception
     assert not app.error
@@ -999,6 +1009,7 @@ def test_streamlit_generates_and_saves_default_plan(tmp_path, monkeypatch):
     assert not app.exception
     plan = load_default_plan(tmp_path / "plans")
     assert plan["route"]["distance_km"] == 100
+    assert plan["settings"]["lunchStopMinutes"] == 60
     assert "weeks" not in plan
     app.run()
     next(button for button in app.button if button.label == "Load for editing").click().run()
@@ -1018,6 +1029,7 @@ def test_streamlit_generates_and_saves_default_plan(tmp_path, monkeypatch):
     draft_settings = load_plan(tmp_path / "plans", draft[0])[2]["settings"]
     assert draft_settings["currentWeeklyDistance"] == 80.5
     assert draft_settings["ascentPercentage"] == 175
+    assert draft_settings["lunchStopMinutes"] == 60
 
 
 def test_streamlit_shows_unavailable_ascent_for_route_without_elevation(tmp_path, monkeypatch):
@@ -1284,3 +1296,103 @@ def test_daily_dashboard_syncs_ride_and_met_targets(tmp_path, monkeypatch, setti
     for service in (authorize_drive, authorize_tasks, authorize_calendar):
         assert service.call_args_list
         assert all(call.args[0] == chosen.getvalue() for call in service.call_args_list)
+
+
+def test_daily_dashboard_suggests_a_confirmed_nearby_route(tmp_path, monkeypatch, settings, route):
+    data = tmp_path / "data" / "cycle-training-planner"
+    data.mkdir(parents=True)
+    today = date.today()
+    settings.update(
+        start_date=today.isoformat(),
+        event_date=(today + timedelta(weeks=8)).isoformat(),
+        currentWeeklyDistance=30,
+        currentLRDistance=10,
+        commutesPerWeek=0,
+        commutesPerRestWeek=0,
+        maxLongCommutes=0,
+        taperWeeks=1,
+    )
+    target = next_riding_target(build_plan(settings, route), today)
+    assert target is not None
+
+    with sqlite3.connect(data / "backuped_sessions.db") as db:
+        db.execute("CREATE TABLE tabs (_id INTEGER, tab_index INTEGER, title TEXT)")
+        db.execute("INSERT INTO tabs VALUES (1, 1, 'Training')")
+        db.execute("INSERT INTO tabs VALUES (2, 2, 'Commuting')")
+        db.execute(
+            "CREATE TABLE sessions (_id INTEGER, title TEXT, cat INTEGER, starttime INTEGER, "
+            "overalltime INTEGER, distance FLOAT, meters INTEGER)"
+        )
+        db.execute(
+            "CREATE TABLE tracks (_id INTEGER, session_id INTEGER, lat INTEGER, lon INTEGER, time INTEGER)"
+        )
+        for source_id, days_ago in enumerate((1, 3, 5), start=1):
+            start = int(
+                datetime.combine(today - timedelta(days=days_ago), time.min).timestamp() * 1000
+            )
+            db.execute(
+                "INSERT INTO sessions VALUES (?, ?, 1, ?, 3600000, 10000, 50)",
+                (source_id, f"Recent ride {source_id}", start),
+            )
+            db.execute(
+                "INSERT INTO tracks VALUES (?, ?, 51000000, -1000000, 1000)",
+                (source_id, source_id),
+            )
+        commute_start = int(
+            datetime.combine(today - timedelta(days=2), time(hour=8)).timestamp() * 1000
+        )
+        db.execute(
+            "INSERT INTO sessions VALUES (4, 'Morning commute', 2, ?, 3600000, 7000, 50)",
+            (commute_start,),
+        )
+        db.execute("INSERT INTO tracks VALUES (4, 4, 51010000, -1000000, 1000)")
+        db.execute("INSERT INTO tracks VALUES (5, 4, 51020000, -1000000, 2000)")
+
+    with sqlite3.connect(data / "backup_routes.db") as db:
+        db.execute("CREATE TABLE routes (_id INTEGER, title TEXT, distance FLOAT, elevation INTEGER)")
+        db.execute(
+            "CREATE TABLE route_points (_id INTEGER, route_id INTEGER, lat INTEGER, lon INTEGER)"
+        )
+        db.execute(
+            "INSERT INTO routes VALUES (1, 'Matching route', ?, ?)",
+            (target["distance_km"], target["ascent_m"] or 400),
+        )
+        db.execute("INSERT INTO route_points VALUES (1, 1, 51001000, -1000000)")
+
+    plans_dir = tmp_path / "plans"
+    save_plan(plans_dir, settings["planName"], {"settings": settings, "route": route}, active=True)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("CYCLE_PLANNER_PLANS_DIR", str(plans_dir))
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30).run()
+    assert not app.exception
+
+    next(button for button in app.button if button.label == "Suggest a route for the next target").click().run()
+    assert not app.exception
+    assert any("Frequent non-commute start" in item.value for item in app.info)
+    assert app.get("deck_gl_json_chart")
+    start_selector = next(control for control in app.selectbox if control.label == "Choose a start area")
+    assert len(start_selector.options) == 3
+    start_selector.select(1).run()
+    assert not app.exception
+    next(control for control in app.selectbox if control.label == "Choose a start area").select(0).run()
+    assert not app.exception
+    next(button for button in app.button if button.label == "Use this mapped area as my start").click().run()
+    assert not app.exception
+    next(
+        button for button in app.form_submit_button
+        if button.label == "Find nearby saved routes"
+    ).click().run()
+
+    assert not app.exception
+    table = next(frame.value for frame in app.dataframe if "Route" in frame.value.columns)
+    assert table.iloc[0]["Route"] == "Matching route"
+    assert table.iloc[0]["Estimated elapsed time"] != "Unavailable"
+    assert table.iloc[0]["Break basis"] != "Unavailable"
+    assert any("Recorded sessions you can use as BikeComputer guides" in item.value for item in app.subheader)
+    guide_table = next(
+        frame.value
+        for frame in app.dataframe
+        if "BikeComputer session guide" in frame.value.columns
+    )
+    assert (guide_table["Estimated elapsed time"] != "Unavailable").all()
+    assert (guide_table["Break basis"] != "Unavailable").all()

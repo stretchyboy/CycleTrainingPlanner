@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import webbrowser
+from dataclasses import asdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -16,9 +17,20 @@ from .climbing import (
 )
 from .drive import calendar_service, drive_service, refresh_sessions_backup, tasks_service
 from .plan_builder import build_plan
-from .prediction import RECENT_DAYS, predict_elapsed_time
+from .prediction import (
+    DEFAULT_LUNCH_STOP_MINUTES, RECENT_DAYS, predict_elapsed_time,
+)
 from .progress import completed_target_keys, overlapping_rides, rides_from_backup, week_progress
 from .reporting import bikes_from_backup, weekly_history
+from .route_suggestions import (
+    StartArea,
+    infer_start_areas,
+    next_riding_target,
+    route_start_points_from_backup,
+    session_start_points_from_backup,
+    suggest_routes,
+)
+from .routes import routes_from_backup, sessions_from_backup
 from .storage import load_plan
 from .tasks import complete_tasks, planned_tasks, sync_tasks
 
@@ -42,43 +54,347 @@ def _format_duration(hours):
     return f"{minutes // 60} h {minutes % 60:02d} min"
 
 
-def show_event_prediction(route, backup, excluded_session_ids=()):
+def _prediction_sections(backup, rides, excluded_session_ids=()):
+    initial_stat = backup.stat()
+    today = date.today()
+    cutoff = today - timedelta(days=RECENT_DAYS - 1)
+    excluded = set(excluded_session_ids)
+    session_ids = tuple(sorted({
+        ride.source_id for ride in rides
+        if ride.source_id not in excluded
+        and ride.start is not None
+        and ride.distance_km is not None
+        and ride.elapsed_ms is not None
+        and (ride.start.date() >= cutoff or ride.category.casefold() == "event")
+    }))
+    current_stat = backup.stat()
+    backup_version = (
+        initial_stat.st_ino, initial_stat.st_size, initial_stat.st_mtime_ns, ANALYSIS_VERSION,
+    )
+    current_version = (
+        current_stat.st_ino, current_stat.st_size, current_stat.st_mtime_ns, ANALYSIS_VERSION,
+    )
+    if current_version != backup_version:
+        raise ValueError("The sessions backup changed while loading prediction data; run it again.")
+    if not session_ids:
+        return [], None
+    try:
+        return cached_climbing_sections(str(backup), backup_version, session_ids), None
+    except ValueError as exc:
+        if "track fields needed for climbing analysis" in str(exc):
+            return [], f"GPS gradient data is unavailable; using a conservative ride-speed fallback. {exc}"
+        raise
+
+
+def _prediction_columns(
+    suggestion,
+    rides,
+    sections,
+    unavailable_reason=None,
+    lunch_stop_minutes=DEFAULT_LUNCH_STOP_MINUTES,
+):
+    if unavailable_reason is not None:
+        return {
+            "Estimated moving time": "Unavailable",
+            "Break allowance": "Unavailable",
+            "Break basis": "Unavailable",
+            "Estimated elapsed time": "Unavailable",
+            "Confidence": "Unavailable",
+            "Speed basis": unavailable_reason,
+        }
+    excluded_session_ids = ()
+    if suggestion.route.source == "BikeComputer sessions backup":
+        try:
+            excluded_session_ids = (int(suggestion.route.source_id),)
+        except (TypeError, ValueError):
+            return {
+                "Estimated moving time": "Unavailable",
+                "Break allowance": "Unavailable",
+                "Break basis": "Unavailable",
+                "Estimated elapsed time": "Unavailable",
+                "Confidence": "Unavailable",
+                "Speed basis": "Session ID is invalid; its estimate was not calculated.",
+            }
+
+    try:
+        prediction = predict_elapsed_time(
+            {
+                "distance_km": suggestion.route.distance_km,
+                "ascent_m": suggestion.route.ascent_m,
+            },
+            rides,
+            sections,
+            excluded_session_ids=excluded_session_ids,
+            lunch_stop_minutes=lunch_stop_minutes,
+        )
+    except ValueError as exc:
+        return {
+            "Estimated moving time": "Unavailable",
+            "Break allowance": "Unavailable",
+            "Break basis": "Unavailable",
+            "Estimated elapsed time": "Unavailable",
+            "Confidence": "Unavailable",
+            "Speed basis": f"Prediction error: {exc}",
+        }
+    if prediction is None:
+        return {
+            "Estimated moving time": "Unavailable",
+            "Break allowance": "Unavailable",
+            "Break basis": "Unavailable",
+            "Estimated elapsed time": "Unavailable",
+            "Confidence": "Unavailable",
+            "Speed basis": "Insufficient completed ride-speed data.",
+        }
+    return {
+        "Estimated moving time": _format_duration(prediction.moving_hours),
+        "Break allowance": _format_duration(prediction.stop_hours),
+        "Break basis": prediction.stop_basis,
+        "Estimated elapsed time": _format_duration(prediction.elapsed_hours),
+        "Confidence": prediction.confidence,
+        "Speed basis": prediction.speed_basis,
+    }
+
+
+def _show_route_suggestions(
+    data_dir,
+    plan_id,
+    weeks,
+    rides,
+    progress,
+    lunch_stop_minutes=DEFAULT_LUNCH_STOP_MINUTES,
+):
+    st.subheader("Route for the next ride target")
+    if weeks is None:
+        st.info("Save an active plan to suggest a route for its next ride target.")
+        return
+    if rides is None:
+        st.info("Refresh the sessions backup to infer a recent ride-start area.")
+        return
+
+    today = date.today()
+    completed = [
+        (item["week"]["start"], kind)
+        for item in progress
+        for kind in item["met"]
+        if kind in ("long", "second")
+    ]
+    target = next_riding_target(weeks, today, completed)
+    if target is None:
+        st.info("There are no upcoming Long Ride or Second Ride targets in the active plan.")
+        return
+
+    target_key = (
+        f"{plan_id}|{target['start']}|{target['kind']}|"
+        f"{target['distance_km']}|{target['ascent_m']}"
+    )
+    ascent_label = (
+        f"{target['ascent_m']:,.0f} m"
+        if target["ascent_m"] is not None
+        else "not specified"
+    )
+    st.caption(
+        f"{target['label']}, week of {target['start']}: "
+        f"{target['distance_km']:g} km, {ascent_label} ascent."
+    )
+
+    sessions_backup = data_dir / "backuped_sessions.db"
+    routes_backup = data_dir / "backup_routes.db"
+    if not sessions_backup.is_file():
+        st.info("The local sessions backup is unavailable.")
+        return
+    if not routes_backup.is_file():
+        st.info("Refresh the routes backup before looking for a saved route.")
+        return
+
+    if st.button("Suggest a route for the next target", key="suggest_next_target_route"):
+        try:
+            areas = infer_start_areas(sessions_backup, rides, today)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            st.error(f"Could not infer recent ride-start areas: {exc}")
+            areas = []
+        st.session_state["route_suggestion_areas"] = [asdict(area) for area in areas]
+        st.session_state["route_suggestion_start_index"] = 0
+        st.session_state["route_suggestion_confirmed"] = False
+        st.session_state["route_suggestion_confirmed_area"] = None
+        st.session_state["route_suggestion_result"] = None
+        if not areas:
+            st.info("No usable recent non-commute or morning-commute GPS starts were found.")
+
+    area_options = st.session_state.get("route_suggestion_areas", [])
+    if not area_options:
+        return
+
+    selected_index = st.selectbox(
+        "Choose a start area",
+        range(len(area_options)),
+        format_func=lambda index: (
+            f"{area_options[index]['label']} "
+            f"({area_options[index]['ride_count']} of "
+            f"{area_options[index]['sample_count']} recent GPS starts)"
+        ),
+        key="route_suggestion_start_index",
+    )
+    area = area_options[selected_index]
+    if st.session_state.get("route_suggestion_confirmed_area") != area["label"]:
+        st.session_state["route_suggestion_confirmed"] = False
+        st.session_state["route_suggestion_result"] = None
+
+    st.info(
+        f"{area['label']}: {area['ride_count']} of {area['sample_count']} "
+        f"recent GPS starts in this area; last used {area['last_used']}. "
+        "Check the map before confirming."
+    )
+    st.map(
+        [{"lat": area["latitude"], "lon": area["longitude"]}],
+        zoom=15,
+        height=350,
+        alt="Inferred frequent ride-start area, shown so you can check whether it is near home.",
+    )
+    st.caption(
+        "Carto provides the map tiles and receives the approximate map area. "
+        "The point is not saved by the planner."
+    )
+    if not st.session_state.get("route_suggestion_confirmed"):
+        if st.button("Use this mapped area as my start", key="confirm_route_start_area"):
+            st.session_state["route_suggestion_confirmed"] = True
+            st.session_state["route_suggestion_confirmed_area"] = area["label"]
+        else:
+            return
+
+    with st.form("nearby_route_suggestions"):
+        radius_km = st.number_input(
+            "Route start within (km)",
+            min_value=0.1,
+            max_value=25.0,
+            value=0.5,
+            step=0.1,
+        )
+        submitted = st.form_submit_button("Find nearby saved routes")
+
+    if submitted:
+        route_suggestions = []
+        session_suggestions = []
+        try:
+            route_suggestions = suggest_routes(
+                routes_from_backup(routes_backup),
+                route_start_points_from_backup(routes_backup),
+                StartArea(**area),
+                target["distance_km"],
+                target["ascent_m"],
+                radius_km,
+            )
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            st.error(f"Could not search saved routes: {exc}")
+        try:
+            session_suggestions = suggest_routes(
+                sessions_from_backup(sessions_backup),
+                session_start_points_from_backup(sessions_backup),
+                StartArea(**area),
+                target["distance_km"],
+                target["ascent_m"],
+                radius_km,
+            )
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            st.error(f"Could not search recorded sessions: {exc}")
+        prediction_sections = None
+        prediction_warning = None
+        prediction_error = None
+        if route_suggestions or session_suggestions:
+            try:
+                prediction_sections, prediction_warning = _prediction_sections(
+                    sessions_backup, rides
+                )
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                prediction_error = f"Prediction data could not be loaded: {exc}"
+                st.error(f"Could not load data for route time estimates: {exc}")
+        if prediction_warning:
+            st.warning(prediction_warning)
+        st.session_state["route_suggestion_result"] = {
+            "target_key": target_key,
+            "area_label": area["label"],
+            "route_rows": [
+                {
+                    "Route": item.route.name,
+                    "Distance (km)": round(item.route.distance_km, 1),
+                    "Distance difference (km)": round(item.distance_delta_km, 1),
+                    "Ascent (m)": item.route.ascent_m,
+                    "Ascent difference (m)": item.ascent_delta_m,
+                    "Start distance (km)": round(item.start_distance_km, 1),
+                    **_prediction_columns(
+                        item, rides, prediction_sections, prediction_error,
+                        lunch_stop_minutes,
+                    ),
+                }
+                for item in route_suggestions
+            ],
+            "session_rows": [
+                {
+                    "BikeComputer session guide": item.route.name,
+                    "Distance (km)": round(item.route.distance_km, 1),
+                    "Distance difference (km)": round(item.distance_delta_km, 1),
+                    "Ascent (m)": item.route.ascent_m,
+                    "Ascent difference (m)": item.ascent_delta_m,
+                    "Start distance (km)": round(item.start_distance_km, 1),
+                    **_prediction_columns(
+                        item, rides, prediction_sections, prediction_error,
+                        lunch_stop_minutes,
+                    ),
+                }
+                for item in session_suggestions
+            ],
+        }
+
+    result = st.session_state.get("route_suggestion_result")
+    if (
+        result
+        and result["target_key"] == target_key
+        and result["area_label"] == area["label"]
+    ):
+        if result["route_rows"]:
+            st.subheader("Saved routes")
+            st.dataframe(
+                result["route_rows"],
+                hide_index=True,
+                alt="Saved routes ranked by target fit and start proximity, with predicted elapsed times.",
+            )
+        if result["session_rows"]:
+            st.subheader("Recorded sessions you can use as BikeComputer guides")
+            st.dataframe(
+                result["session_rows"],
+                hide_index=True,
+                alt="Possible BikeComputer guide sessions ranked by target fit and start proximity, with predicted elapsed times.",
+            )
+            st.caption(
+                "These are recorded rides, not saved routes; use a session as a guide in BikeComputer if it looks suitable."
+            )
+        if not result["route_rows"] and not result["session_rows"]:
+            st.info("No saved route or recorded session with a GPS start was found within that radius.")
+        elif result["route_rows"] or result["session_rows"]:
+            st.caption(
+                "Time estimates use the event prediction model; session-guide estimates exclude that "
+                "recording from its own training data. Confidence and speed basis are shown per suggestion."
+            )
+
+
+def show_event_prediction(
+    route,
+    backup,
+    excluded_session_ids=(),
+    lunch_stop_minutes=DEFAULT_LUNCH_STOP_MINUTES,
+):
     st.subheader("Estimated event finish time")
     if not backup.is_file():
         st.info("Refresh the sessions backup to estimate a finish time.")
         return
 
     try:
-        initial_stat = backup.stat()
         rides = rides_from_backup(backup)
-        today = date.today()
-        cutoff = today - timedelta(days=RECENT_DAYS - 1)
-        excluded = set(excluded_session_ids)
-        session_ids = tuple(sorted({
-            ride.source_id for ride in rides
-            if ride.source_id not in excluded
-            and ride.start is not None
-            and ride.distance_km is not None
-            and ride.elapsed_ms is not None
-            and (ride.start.date() >= cutoff or ride.category.casefold() == "event")
-        }))
-        current_stat = backup.stat()
-        backup_version = (
-            initial_stat.st_ino, initial_stat.st_size, initial_stat.st_mtime_ns, ANALYSIS_VERSION,
-        )
-        current_version = (
-            current_stat.st_ino, current_stat.st_size, current_stat.st_mtime_ns, ANALYSIS_VERSION,
-        )
-        if current_version != backup_version:
-            raise ValueError("The sessions backup changed while loading prediction data; run it again.")
-        sections = cached_climbing_sections(str(backup), backup_version, session_ids) if session_ids else []
+        sections, warning = _prediction_sections(backup, rides, excluded_session_ids)
+        if warning:
+            st.warning(warning)
     except ValueError as exc:
-        if "track fields needed for climbing analysis" in str(exc):
-            st.warning(f"GPS gradient data is unavailable; using a conservative ride-speed fallback. {exc}")
-            sections = []
-        else:
-            st.error(f"Could not load data for the finish-time estimate: {exc}")
-            return
+        st.error(f"Could not load data for the finish-time estimate: {exc}")
+        return
     except (OSError, sqlite3.Error) as exc:
         st.error(f"Could not load data for the finish-time estimate: {exc}")
         return
@@ -86,7 +402,10 @@ def show_event_prediction(route, backup, excluded_session_ids=()):
     try:
         prediction = predict_elapsed_time(
             {"distance_km": route.distance_km, "ascent_m": route.ascent_m},
-            rides, sections, excluded_session_ids=excluded_session_ids,
+            rides,
+            sections,
+            excluded_session_ids=excluded_session_ids,
+            lunch_stop_minutes=lunch_stop_minutes,
         )
     except ValueError as exc:
         st.error(f"Could not estimate an event finish time: {exc}")
@@ -401,10 +720,12 @@ def show_dashboard(data_dir, plans_dir, plans, credentials_json):
     active_id = next((item[0] for item in plans if item[2] == "active"), None)
     weeks = None
     plan_name = None
+    lunch_stop_minutes = DEFAULT_LUNCH_STOP_MINUTES
     if active_id:
         try:
             plan_name, _, payload = load_plan(plans_dir, active_id)
             weeks = build_plan(payload["settings"], payload["route"])
+            lunch_stop_minutes = payload["settings"]["lunchStopMinutes"]
         except (OSError, ValueError, yaml.YAMLError) as exc:
             st.error(f"Could not build the active plan: {exc}")
     else:
@@ -478,6 +799,10 @@ def show_dashboard(data_dir, plans_dir, plans, credentials_json):
             if len(rows) > 1:
                 st.line_chart(rows, x="Week starting", y=["Recorded km", "Target km"])
             st.dataframe(list(reversed(rows)), hide_index=True)
+
+    _show_route_suggestions(
+        data_dir, active_id, weeks, rides, progress, lunch_stop_minutes
+    )
 
     if rides is not None:
         if not rides:

@@ -55,15 +55,22 @@ details. This uses session summaries, not GPS tracks.
 
 After choosing an event route, the planner shows an estimated elapsed finish
 time. It uses the lower-quartile speed from gradient sections in the last
-90 days, preferring rides with at least the route's total ascent per kilometre.
-With no recent gradient sections, it falls back to slower historical gradient
-or elapsed speeds and marks the estimate low confidence. Routes have total
-ascent but no full grade profile, so route difficulty is only an approximation.
-The stop allowance includes 5 minutes per estimated moving hour, 30 minutes
-for lunch from 100 km, and another 30 minutes for tea from 200 km. When at
-least three completed **Event** rides have sufficient GPS coverage, the
-allowance can increase to reflect their estimated stop time. Overlapping rides
-and the selected recording itself are excluded from the prediction.
+90 days. It first prioritizes rides within 5% of the route distance and within
+the larger of 50 m or 10% of its ascent; if none match, it compares rides with
+at least the route's total ascent per kilometre. With no recent gradient
+sections, it falls back to slower historical gradient or elapsed speeds and
+marks the estimate low confidence. Routes have total ascent but no full grade
+profile, so route difficulty is only an approximation.
+The stop allowance includes a discrete five-minute stop at each whole
+moving-hour point, except within 15 minutes of the finish or shortly before
+and during a meal stop. Rides of 100 km or more include a lunch stop around
+80 km, set to 30 minutes by default and configurable per saved plan. Rides of
+200 km or more also include a 30-minute meal stop around 160 km.
+When the estimate uses elapsed-speed fallback because gradient data is
+unavailable, routine stops are already reflected in that pace, so no extra
+hourly short stops are added. Event rides can inform speed estimates but do
+not increase the planned stop allowance. Overlapping rides and the selected
+recording itself are excluded from the prediction.
 
 In the plan settings, **Use average from last 4 weeks** fills the current
 weekly distance from the cached sessions backup. It sums all recorded
@@ -83,6 +90,19 @@ Refresh the sessions backup from the daily screen. The backup timestamp shows
 how current the displayed rides are. Each ride belongs to its local plan
 week, Monday through Sunday; task dates and their original windows are
 reminders, not ride-matching restrictions.
+
+**Suggest a route for the next target** finds a saved route that fits the next
+upcoming Long Ride or Second Ride distance and ascent. It maps frequent
+non-commute starts and morning commute origins and destinations; choose one and
+confirm it before searching. The point is not saved by the planner; Carto
+receives the approximate map area to provide tiles. The nearby-start radius
+defaults to 0.5 km and is adjustable. Saved routes with titles starting
+“Home” get a small ranking preference, and matching recorded sessions appear
+as possible BikeComputer guide rides. Route data comes from local backups,
+without triggering a Drive refresh. Each suggestion also shows the current
+finish-time model's moving-time, break allowance and elapsed-time estimates,
+with confidence and speed basis. A suggested session is excluded from the
+data used to predict its own time.
 
 **Ride reporting** filters the cached rides by period, category and bike. It
 shows weekly distance and ascent, a four-week average over complete weeks,

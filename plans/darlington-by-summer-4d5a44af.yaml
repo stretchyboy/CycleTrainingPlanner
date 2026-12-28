@@ -13,6 +13,7 @@ settings:
   restPercentage: 50.0
   plateauWeeks: 3
   taperWeeks: 2
+  lunchStopMinutes: 60
   commutesPerWeek: 10
   commutesPerRestWeek: 8
   maxLongCommutes: 2
