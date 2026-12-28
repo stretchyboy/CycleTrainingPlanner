@@ -153,20 +153,23 @@ imports are reported.
 
 The daily dashboard now provides period, category and bike filters; weekly
 distance and ascent charts; a four-week average over complete weeks; elapsed
-speed trends; and a ride table with bike weights. A gradient-banded uphill and
+speed trends; and a ride table with bike weights, source-recorded maximum
+speed and available heart-rate summaries. A gradient-banded uphill and
 downhill speed comparison uses track sections and equal ride weighting across
-selected consecutive, year-on-year and equal-length summer periods centered
-on July 1 for each available year.
+selected consecutive, year-on-year and equal-length summer periods centered on
+July 1 for each available year.
 Missing or overlapping data is flagged, and recorded bike weights are not
 assumed to be historical.
 
-Consider additional metrics as the available data supports them:
+Only values within plausible ranges are shown. Moving time is deferred until
+the source's session and pause durations can be validated; power is deferred
+until the source distinguishes measured from estimated summaries.
+
+Consider further metrics as the available data supports them:
 
 - Moving time
-- Maximum speed
 - Average climbing speed
-- Heart rate, if present
-- Power, if present
+- Power, when sensor provenance is available
 - Rider weight, if entered
 - Resting pulse or perceived effort, if entered manually
 
@@ -628,7 +631,8 @@ The application should distinguish its own data from third-party exports:
 - [x] Match rides by week and category; complete met tasks on explicit sync.
 - [x] Create one Calendar event per new ride without updating existing events.
 - [x] Add ride reporting and visualisation before building predictions.
-- [ ] Add further reliable ride metrics as supported by the source data.
+- [x] Add source-validated maximum speed and available heart-rate summaries to ride reporting.
+- [ ] Verify source semantics/provenance before adding moving-time or power summaries.
 - [ ] Save a bike selection on plans, defaulting new plans to Cannondale, and
   use bike and rider weight as optional analysis and prediction inputs.
 - [ ] Retain route geometry and add route prediction, stop planning and a guide.

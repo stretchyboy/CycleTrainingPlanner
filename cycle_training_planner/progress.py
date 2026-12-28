@@ -16,6 +16,15 @@ class Ride:
     elapsed_ms: int | None
     distance_km: float | None
     ascent_m: float | None
+    max_speed_kph: float | None = None
+    average_heart_rate_bpm: float | None = None
+    max_heart_rate_bpm: float | None = None
+
+
+def _source_metric(value, minimum, maximum):
+    if not isinstance(value, (int, float)) or not isfinite(value) or not minimum <= value <= maximum:
+        return None
+    return float(value)
 
 
 def rides_from_backup(path):
@@ -27,23 +36,36 @@ def rides_from_backup(path):
             if index in categories:
                 raise ValueError(f"BikeComputer category index {index} is duplicated.")
             categories[index] = (title or "").strip()
+        session_columns = {row[1] for row in db.execute("PRAGMA table_info(sessions)")}
+        optional_metrics = ("topspeed", "heartavg", "heartmax")
+        metric_columns = ", ".join(
+            column if column in session_columns else f"NULL AS {column}"
+            for column in optional_metrics
+        )
         rows = db.execute(
-            "SELECT _id, title, cat, starttime, overalltime, distance, meters "
+            f"SELECT _id, title, cat, starttime, overalltime, distance, meters, {metric_columns} "
             "FROM sessions ORDER BY starttime DESC, _id DESC"
         ).fetchall()
 
     rides = []
-    for source_id, title, category, start, elapsed, distance, ascent in rows:
+    for source_id, title, category, start, elapsed, distance, ascent, top_speed, heart_average, heart_max in rows:
         if type(source_id) is not int or source_id < 0:
             raise ValueError("A BikeComputer session has an invalid ID.")
         start_time = datetime.fromtimestamp(start / 1000).astimezone() if start and start > 0 else None
         distance_km = float(distance) / 1000 if distance is not None and isfinite(distance) and distance > 0 else None
         ascent_m = float(ascent) if ascent is not None and isfinite(ascent) and ascent > 0 else None
+        average_heart_rate = _source_metric(heart_average, 20, 250)
+        max_heart_rate = _source_metric(heart_max, 20, 260)
+        if average_heart_rate is not None and max_heart_rate is not None and average_heart_rate > max_heart_rate:
+            average_heart_rate = None
         rides.append(Ride(
             source_id, title or f"Ride {source_id}",
             categories.get(category) or f"Other (category {category})",
             start_time, int(elapsed) if elapsed and elapsed > 0 else None,
             distance_km, ascent_m,
+            _source_metric(top_speed, 0.1, 200),
+            average_heart_rate,
+            max_heart_rate,
         ))
     return rides
 

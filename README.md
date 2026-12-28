@@ -86,10 +86,15 @@ reminders, not ride-matching restrictions.
 
 **Ride reporting** filters the cached rides by period, category and bike. It
 shows weekly distance and ascent, a four-week average over complete weeks,
-elapsed speed by ride, and a table with duration and the bike's recorded
-weight. Aggregate elapsed speed is total distance divided by elapsed time for
-rides with both values; it includes stops. Current bike weights come from the
+elapsed speed by ride, and a table with duration, source-recorded maximum
+speed, available heart-rate summaries, and the bike's recorded weight.
+Aggregate elapsed speed is total distance divided by elapsed time for rides
+with both values; it includes stops. Current bike weights come from the
 backup's bike records and are not historical or loaded-weight snapshots.
+Maximum speed and heart rate are shown only when their source values are
+plausible. Power summaries are omitted until their measurement provenance is
+clear, and moving time is not inferred from unverified session and pause
+durations.
 Missing values and overlapping recordings are reported rather than silently
 treated as complete data. A week without matching recordings does not prove
 there was no activity.

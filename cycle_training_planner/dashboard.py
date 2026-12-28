@@ -325,10 +325,15 @@ def show_ride_reporting(rides, bikes, backup):
 
     st.write("**Matching rides**")
     st.caption("Bike weights are current backup values, not verified historical or loaded weights.")
+    has_max_speed = any(ride.max_speed_kph is not None for ride in selected)
+    has_heart_rate = any(
+        ride.average_heart_rate_bpm is not None or ride.max_heart_rate_bpm is not None
+        for ride in selected
+    )
     ride_rows = []
     for ride in selected:
         bike = bikes.get(ride.source_id) if bikes is not None else None
-        ride_rows.append({
+        row = {
             "Date": ride.start.strftime("%Y-%m-%d %H:%M"),
             "Ride": ride.title, "Category": ride.category, "Bike": bike.name if bike else "Unavailable",
             "Bike weight (kg)": bike.weight_kg if bike else None,
@@ -338,8 +343,30 @@ def show_ride_reporting(rides, bikes, backup):
                 round(ride.distance_km * 3600000 / ride.elapsed_ms, 1)
                 if ride.distance_km is not None and ride.elapsed_ms is not None else None
             ),
-        })
-    st.dataframe(ride_rows, hide_index=True)
+        }
+        if has_max_speed:
+            row["Max speed (km/h)"] = ride.max_speed_kph
+        if has_heart_rate:
+            row["Average HR (bpm)"] = ride.average_heart_rate_bpm
+            row["Max HR (bpm)"] = ride.max_heart_rate_bpm
+        ride_rows.append(row)
+    column_config = {}
+    if has_max_speed:
+        column_config["Max speed (km/h)"] = st.column_config.NumberColumn(format="%.1f")
+    if has_heart_rate:
+        column_config["Average HR (bpm)"] = st.column_config.NumberColumn(format="%.0f")
+        column_config["Max HR (bpm)"] = st.column_config.NumberColumn(format="%.0f")
+    st.dataframe(
+        ride_rows,
+        hide_index=True,
+        column_config=column_config,
+        alt="Selected ride details including speed, ascent, heart rate, and bike weight.",
+    )
+    if has_max_speed or has_heart_rate:
+        st.caption(
+            "Maximum speed and heart rate use source-recorded summary fields; unavailable or "
+            "out-of-range values are blank."
+        )
 
 
 def show_dashboard(data_dir, plans_dir, plans, credentials_json):
