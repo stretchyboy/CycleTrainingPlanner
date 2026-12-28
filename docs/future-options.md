@@ -672,5 +672,8 @@ The application should distinguish its own data from third-party exports:
   use bike and rider weight as optional analysis and prediction inputs.
 - [ ] Verify source semantics/provenance before adding moving-time or power summaries.
 - [ ] Add an explicit plan revision workflow as needed.
+- [ ] Much later: create attractive maps of training rides and progress
+  visualisations suitable for sharing in social media posts, such as charity
+  ride updates.
 - [ ] Consider activity GPX import, hosting, an API or PostgreSQL only if
   needed after the single-user workflow is proven.

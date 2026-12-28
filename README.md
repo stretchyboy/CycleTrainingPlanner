@@ -1,9 +1,11 @@
 # CycleTrainingPlanner
 
-CycleTrainingPlanner creates week-by-week cycling training plans from a
-starting weekly distance to a target distance for a target event week.
+CycleTrainingPlanner is a Streamlit app for reviewing cycling activity,
+planning training and estimating event ride times. It uses backup data from
+the **Bike Computer** phone app, refreshed from Google Drive, to analyse rides
+and find saved routes. You can also upload a GPX route.
 
-The planner calculates:
+The planner creates week-by-week plans covering:
 
 - weekly distance
 - commuting distance
@@ -14,10 +16,14 @@ The planner calculates:
 - rest, plateau, and taper weeks
 - weeks without commuting
 - target dates for each week
-- VeloHero goal URLs
 
-The core implementation is in
-[`cycle_training_planner/cycle_training_planner.py`](cycle_training_planner/cycle_training_planner.py).
+## Screenshots
+
+These screenshots use synthetic sample rides and an example plan.
+
+![Recent climbs showing a comparison of speeds at different gradients](docs/screenshots/recent-climbs.png)
+
+![Target event showing an estimated finish time and route card settings](docs/screenshots/target-event.png)
 
 ## Streamlit app
 
@@ -230,6 +236,8 @@ stops, weather, traffic, terrain and bicycle load affect comparisons. The
 chart is not a fitness score or a route-time prediction; a faster descent is
 not necessarily better or safer.
 
+### Weekly progress and sync
+
 - **Commuting** contributes to commute and weekly totals. A ride is a long
   commute when its distance is strictly greater than 80% of the planned
   long-commute distance; other commutes are normal.
@@ -303,104 +311,19 @@ draft from an active plan creates a copy. Plan settings and the selected route
 are saved, not the generated weekly output; regenerate a plan after editing
 its YAML. Set `CYCLE_PLANNER_PLANS_DIR` to use another directory.
 
-Other Python code can read the default configuration and calculate its weeks:
-
-```python
-from cycle_training_planner.plan_builder import build_plan
-from cycle_training_planner.storage import load_default_plan
-
-config = load_default_plan("plans")
-weeks = build_plan(config["settings"], config["route"])
-```
-
-These YAML files can be committed to Git, but they contain route names, dates
-and training settings. Review them before sharing. Backup files and
-credentials should not be committed.
-
-## Using the Python API
-
-Create a `Plan`, set the planning fields, and call `plan()`:
-
-```python
-from cycle_training_planner.cycle_training_planner import Plan
-
-p = Plan()
-p.planName = "Century Plan"
-p.startWeek = 25
-p.targetWeek = 35
-p.targetYear = 2026
-p.currentWeeklyDistance = 129
-p.targetDistance = 200
-p.currentStandardCommute = 8
-p.longCommute = 13
-p.maxLongCommutes = 2
-p.commutesPerWeek = 10
-p.targetWeekPercentage = 125
-
-p.plan()
-
-for week in p.weeks:
-    print(
-        week.week,
-        week.weekStart.strftime("%d/%m/%Y"),
-        week.distance,
-        week.commute,
-        week.longRide,
-        week.secondRide,
-    )
-```
-
-`plan()` returns a list of `Week` objects. Important fields on each week are:
-
-| Field | Meaning |
-| --- | --- |
-| `week` | Number within the plan, starting at 1 |
-| `step` | Progression step used to calculate the planned increase |
-| `weekStart` / `weekEnd` | Start and end dates |
-| `distance` | Total planned distance for the week |
-| `rides` | Planned ride count |
-| `commute` | Distance assigned to commuting |
-| `longRide` | Main non-commute ride distance |
-| `longRideAscent` | Climb target for the long-ride task |
-| `secondRide` | Optional additional ride distance |
-| `secondRideAscent` | Climb target for the second-ride task |
-| `hillRepeatAscent` | Climb target for unassigned non-commute riding |
-| `weeklyAscentTarget` | Sum of the climb targets for all non-commute riding tasks |
-| `reduced` | Whether it is a rest or taper week |
-| `commuting` | Whether commuting is included in this week |
+These YAML files can contain route names, dates and training settings. Review
+them carefully before sharing. Backup files and credentials should not be
+committed.
 
 ## Planning settings
 
-The `Plan` class provides defaults and accepts these commonly used settings:
+The Training plan tab lets you set the starting and target dates, current
+distance, event route, commuting, rest weeks, plateau and taper. You can also
+adjust the long ride, second ride and climbing targets.
 
-| Setting | Purpose |
-| --- | --- |
-| `planName` | Name used in VeloHero goal names |
-| `currentWeeklyDistance` | Starting total weekly distance |
-| `targetDistance` | Target event or ride distance |
-| `targetYear` | Year used by the legacy week-number date calculation |
-| `startWeek` / `targetWeek` | First and final Monday-based week numbers in the legacy API |
-| `startDate` / `targetDate` | Optional date-based bounds, including across years |
-| `targetWeekPercentage` | Target weekly distance as a percentage of `targetDistance` |
-| `targetRidePercentage` | Maximum long-ride distance as a percentage of `targetDistance` |
-| `ascentPercentage` | Climb target percentage applied to each non-commute riding task's route-profile ascent; defaults to 150 |
-| `secondRidePercentageOfL` | Maximum second ride as a percentage of the long ride |
-| `minSecondRide` | Minimum distance required to add a second ride |
-| `restCycleWeeks` | Number of weeks between automatic rest weeks |
-| `restWeeks` | Explicit list of rest week numbers, when not using the cycle |
-| `restPercentage` | Distance percentage applied during rest weeks |
-| `plateauWeeks` | Number of plateau weeks before the taper |
-| `taperWeeks` | Number of taper weeks |
-| `taperPercentage` | Defined but not used; taper weeks use `restPercentage` |
-| `preEventDistance` | Most riding in the 7 days before the event, 60 km by default. Because plans are weekly, each of the last two weeks is limited to it, and a week over it gets no long ride |
-| `stepAfterRest` | Continue progression after a rest week instead of pausing |
-| `week1Step` | Whether the first week starts as a progression step |
-| `commutesPerWeek` | Total commutes expected per week |
-| `currentStandardCommute` | Distance of a standard commute |
-| `longCommute` | Distance of a long commute |
-| `maxLongCommutes` | Maximum number of long commutes per week |
-| `commutesPerRestWeek` | Commutes expected during rest weeks |
-| `nonCommuteWeeks` | Explicit no-commute weeks; a reduced week may split ride distance into a second ride when it meets `minSecondRide` |
+The pre-event distance defaults to 60 km. Because plans are weekly, each of the
+last two weeks is limited to that distance, and a week over it gets no long
+ride.
 
 Weekly progression starts at least at the normal commuting distance. If the
 plan starts with no-commute weeks, the starting weekly distance is treated as
@@ -414,49 +337,14 @@ assumed flat and excluded from both the target and recorded climb progress.
 The Hill Repeat's short-session distance is not forced to equal the remaining
 weekly distance.
 
-## VeloHero goals
+## Future ideas
 
-VeloHero has closed. The legacy code can still generate its former goal URLs,
-but these are no longer a usable integration:
-
-```python
-from cycle_training_planner.cycle_training_planner import Plan
-
-p = Plan()
-p.planName = "Century Plan"
-p.startWeek = 25
-p.targetWeek = 35
-p.targetYear = 2026
-p.plan()
-
-p.requests(echo=True)
-```
-
-`echo=True` prints each goal URL.
-
-`do=True` opens each URL in a new browser tab:
-
-```python
-p.requests(do=True)
-```
-
-Goals are generated for the week total and, when appropriate, for long rides,
-second rides, and commutes.
-
-## Example GPX data
-
-The [`exampledata/rides/`](exampledata/rides/) and
-[`exampledata/routes/`](exampledata/routes/) directories contain example
-cycling activity and route GPX files. They are reference data; the current
-planner can load a route GPX through the Streamlit app.
-
-For a privacy-focused overview of replacing VeloHero, importing GPX rides,
-adapting plans, tracking progress, and publishing calendar goals, see
+For longer-term ideas, see
 [Future Planning and Ride-Tracking Options](docs/future-options.md).
 
 ## Installation and development
 
-Python 3.7 or newer is declared by `setup.py`.
+Use Python 3.10 or later for the Streamlit app.
 
 Install runtime dependencies:
 
