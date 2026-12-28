@@ -178,11 +178,12 @@ Only values within plausible ranges are shown. Moving time is deferred until
 the source's session and pause durations can be validated; power is deferred
 until the source distinguishes measured from estimated summaries.
 
-Add recurring-climb comparisons as a separate feature from gradient-band
-reporting: match GPS climb segments across rides, compare each ascent with
-previous efforts, and include individual repeats within Hill Repeat rides.
-Surface likely new climbs for review so the test climb from today's ride and
-other climbs can become a growing comparison history.
+Recurring-climb comparison is separate from gradient-band reporting. Select a
+ride and a detected climb to search GPS tracks, including individual repeats
+in one ride. The most recent ride is selected by default. Possible attempts
+on the same route are separated from other climbs with a similar length and
+average gradient. Detection and matching are approximate, and gaps or GPS
+noise can exclude real efforts.
 
 Consider further metrics as the available data supports them:
 
@@ -663,7 +664,7 @@ The application should distinguish its own data from third-party exports:
 - [x] Add source-validated maximum speed and available heart-rate summaries to ride reporting.
 - [x] Add initial route finish-time predictions with close ride matching and
   configurable planned meal stops.
-- [ ] Match recurring climbs across GPS rides, compare repeated efforts, and
+- [x] Match recurring climbs across GPS rides, compare repeated efforts, and
   surface newly encountered climbs for review.
 - [ ] Retain route geometry and build a route-specific guide with climb and
   stop locations, reusing the climb matching where useful.

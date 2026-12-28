@@ -131,6 +131,21 @@ there was no activity.
 
 ### Recent climbs
 
+**Compare a climb** finds climb candidates in a selected ride and searches
+the local sessions backup. Choose a ride and candidate, then select **Find
+climb comparisons**. Results separate possible attempts on the same GPS path
+(including the selected attempt and repeats within a ride) from other detected
+climbs within 25% of its distance and 2 percentage points of its average
+gradient. Similar profiles can be different hills, or repeats that GPS
+matching missed; they are not necessarily the same route. Candidates are at
+least 250 m long, gain 15 m and average 3% using smoothed elevations. GPS
+matching allows up to 75 m at checkpoints, so nearby roads can be confused.
+Matches and boundaries are approximate; review them before comparing elapsed
+times. Gaps over 30 seconds can split an attempt, and overlapping recordings
+can appear separately. The start GPS kilometre sums valid track points and may
+exclude gaps. The first search over a large backup may take some time; track
+data is cached while the backup is unchanged.
+
 The tab compares typical speed at different gradients over selected 28-, 84-
 or 365-day periods. Choose consecutive
 periods, the same time in previous years, summer periods centered on July 1

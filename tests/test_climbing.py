@@ -9,6 +9,9 @@ from streamlit.testing.v1 import AppTest
 from cycle_training_planner.climbing import (
     climb_sections, climbing_chart_rows, compare_climbing, comparison_periods, gradient_band,
 )
+from cycle_training_planner.recurring_climbs import (
+    detect_climbs, matching_efforts, recorded_tracks, similar_climbs,
+)
 
 
 def create_tracks(path, rows):
@@ -136,6 +139,136 @@ def test_missing_track_schema_has_explicit_error(tmp_path):
         pass
     with pytest.raises(ValueError, match="track fields"):
         climb_sections(path, (1,))
+
+
+def test_recurring_climbs_match_repeated_ascents_and_reject_reverse_and_partial_tracks(tmp_path):
+    path = tmp_path / "tracks.db"
+    rows = []
+    for session_id, indexes in (
+        (1, list(range(13)) + list(range(11, -1, -1)) + list(range(1, 13))),
+        (2, list(range(13))),
+        (3, list(range(12, -1, -1))),
+        (4, list(range(8))),
+    ):
+        for index, value in enumerate(indexes):
+            rows.append((
+                session_id * 1000 + index, session_id,
+                53000000 + value * 250, -1000000,
+                100 + value * 2, 100000 + index * 10000,
+            ))
+    create_tracks(path, rows)
+
+    tracks = recorded_tracks(path, (1, 2, 3, 4))
+    climbs = detect_climbs(1, tracks[1])
+    assert len(climbs) == 2
+    efforts = matching_efforts(climbs[0], tracks)
+    assert [effort.session_id for effort in efforts].count(1) == 2
+    assert [effort.session_id for effort in efforts].count(2) == 1
+    assert not {3, 4} & {effort.session_id for effort in efforts}
+    assert all(effort.duration_ms > 0 for effort in efforts)
+
+
+def test_recurring_climbs_do_not_cross_track_gaps(tmp_path):
+    path = tmp_path / "tracks.db"
+    create_tracks(path, [
+        (index, 1, 53000000 + index * 250, -1000000, 100 + index * 2,
+         100000 + index * 10000 + (60000 if index >= 6 else 0))
+        for index in range(13)
+    ])
+    tracks = recorded_tracks(path, (1,))
+    assert len(tracks[1]) == 2
+    assert detect_climbs(1, tracks[1]) == []
+
+
+def test_recurring_climbs_reject_different_route_with_same_endpoints(tmp_path):
+    path = tmp_path / "tracks.db"
+    rows = []
+    for session_id in (1, 2):
+        for index in range(17):
+            deviation = 0 if session_id == 1 else min(index, 16 - index) * 250
+            rows.append((
+                session_id * 100 + index, session_id, 53000000 + index * 250,
+                -1000000 + deviation, 100 + index * 3, 100000 + index * 15000,
+            ))
+    create_tracks(path, rows)
+    tracks = recorded_tracks(path, (1, 2))
+    reference = detect_climbs(1, tracks[1])[0]
+    assert {attempt.session_id for attempt in matching_efforts(reference, tracks)} == {1}
+
+
+def test_recurring_climbs_allow_larger_gps_offsets(tmp_path):
+    path = tmp_path / "tracks.db"
+    create_tracks(path, [
+        (session_id * 100 + index, session_id, 53000000 + index * 250,
+         -1000000 + (1000 if session_id == 2 else 0), 100 + index * 2,
+         100000 + index * 10000)
+        for session_id in (1, 2) for index in range(13)
+    ])
+    tracks = recorded_tracks(path, (1, 2))
+    reference = detect_climbs(1, tracks[1])[0]
+    assert {attempt.session_id for attempt in matching_efforts(reference, tracks)} == {1, 2}
+
+
+def test_similar_climbs_compare_profile_separately_from_same_route(tmp_path):
+    path = tmp_path / "tracks.db"
+    create_tracks(path, [
+        (
+            session_id * 100 + index, session_id,
+            53000000 + index * (400 if session_id == 4 else 250),
+            -1000000 + (10000 if session_id in (2, 3, 4) else 0),
+            100 + index * (4 if session_id == 3 else 3 if session_id == 4 else 2),
+            100000 + index * 10000,
+        )
+        for session_id in (1, 2, 3, 4, 5) for index in range(13)
+    ])
+    tracks = recorded_tracks(path, (1, 2, 3, 4, 5))
+    reference = detect_climbs(1, tracks[1])[0]
+    attempts = matching_efforts(reference, tracks)
+    assert {attempt.session_id for attempt in attempts} == {1, 5}
+    assert [climb.session_id for climb in similar_climbs(reference, tracks, attempts)] == [2]
+
+
+def test_recent_climbs_shows_attempts_from_selected_ride_and_history(tmp_path, monkeypatch):
+    data = tmp_path / "data" / "cycle-training-planner"
+    data.mkdir(parents=True)
+    path = data / "backuped_sessions.db"
+    today = date.today()
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE tabs (tab_index INTEGER, title TEXT)")
+        db.execute("INSERT INTO tabs VALUES (0, 'Training')")
+        db.execute(
+            "CREATE TABLE sessions (_id INTEGER, title TEXT, cat INTEGER, starttime INTEGER, "
+            "overalltime INTEGER, distance FLOAT, meters INTEGER)"
+        )
+        for ride_id in (1, 2, 3):
+            start = datetime.combine(today - timedelta(days=ride_id), datetime.min.time())
+            db.execute("INSERT INTO sessions VALUES (?, ?, 0, ?, 3600000, 10000, 100)",
+                       (ride_id, f"Ride {ride_id}", int(start.timestamp() * 1000)))
+    rows = []
+    for session_id in (1, 2, 3):
+        start = int(datetime.combine(today - timedelta(days=session_id), datetime.min.time()).timestamp() * 1000)
+        for index in range(13):
+            rows.append((
+                session_id * 100 + index, session_id, 53000000 + index * 250,
+                -1000000 + (10000 if session_id == 3 else 0),
+                100 + index * 2, start + index * 10000,
+            ))
+    create_tracks(path, rows)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("CYCLE_PLANNER_PLANS_DIR", str(tmp_path / "plans"))
+    app = AppTest.from_file(
+        str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30
+    )
+    app.session_state["planner_tabs"] = "Recent climbs"
+    app.run()
+    assert not app.exception
+    next(button for button in app.button if button.label == "Find climb comparisons").click().run()
+    assert not app.exception
+    table = next(frame for frame in app.dataframe if frame.proto.alt.startswith("Recorded attempts"))
+    assert set(table.value["Ride"]) == {"Ride 1", "Ride 2"}
+    assert len(table.value) == 2
+    similar = next(frame for frame in app.dataframe if frame.proto.alt.startswith("Other detected climbs"))
+    assert list(similar.value["Ride"]) == ["Ride 3"]
 
 
 def test_climbing_comparison_in_recent_climbs_tab(tmp_path, monkeypatch):

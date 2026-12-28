@@ -21,6 +21,7 @@ from .prediction import (
     DEFAULT_LUNCH_STOP_MINUTES, RECENT_DAYS, predict_elapsed_time,
 )
 from .progress import completed_target_keys, overlapping_rides, rides_from_backup, week_progress
+from .recurring_climbs import detect_climbs, matching_efforts, recorded_tracks, similar_climbs
 from .reporting import bikes_from_backup, weekly_history
 from .route_suggestions import (
     StartArea,
@@ -47,6 +48,20 @@ def cached_climbing_sections(path, backup_version, session_ids):
     if version() != backup_version:
         raise ValueError("The sessions backup changed during analysis; run it again.")
     return sections
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def cached_recorded_tracks(path, backup_version, session_ids):
+    def version():
+        stat = Path(path).stat()
+        return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    if version() != backup_version:
+        raise ValueError("The sessions backup changed; run the analysis again.")
+    tracks = recorded_tracks(path, session_ids)
+    if version() != backup_version:
+        raise ValueError("The sessions backup changed during analysis; run it again.")
+    return tracks
 
 
 def _format_duration(hours):
@@ -598,12 +613,117 @@ def show_ride_reporting(rides, bikes, backup):
         )
 
 
+def show_repeated_climbs(rides, backup):
+    st.subheader("Compare a climb")
+    st.caption(
+        "Choose a ride and a detected climb to find attempts on the same route and other "
+        "climbs with a similar profile. Results include repeats within a ride and attempts "
+        "before or after the selected ride. The first history search may take a while."
+    )
+    st.caption(
+        "Detected climbs are at least 250 m long, gain at least 15 m, and average "
+        "at least 3% using smoothed elevation."
+    )
+    dated = [ride for ride in rides if ride.start is not None and ride.start.date() <= date.today()]
+    if not dated:
+        st.info("No dated rides are available for climb comparisons.")
+        return
+    by_id = {ride.source_id: ride for ride in dated}
+    chosen_id = st.selectbox(
+        "Ride containing the climb",
+        list(by_id),
+        format_func=lambda source_id: (
+            f"{by_id[source_id].start:%Y-%m-%d} — {by_id[source_id].title} (#{source_id})"
+        ),
+        key="repeat_climb_ride",
+    )
+    try:
+        stat = backup.stat()
+        backup_version = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        with st.spinner("Finding climbs in this ride..."):
+            tracks = cached_recorded_tracks(str(backup), backup_version, (chosen_id,))
+            climbs = detect_climbs(chosen_id, tracks.get(chosen_id, []))
+        if not climbs:
+            st.info("No climbs meeting the detection thresholds were found in this ride.")
+            return
+        chosen = st.selectbox(
+            "Detected climb",
+            list(range(len(climbs))),
+            format_func=lambda index: (
+                f"Climb {index + 1} — after GPS km {climbs[index].points[0].distance_m / 1000:.1f}, "
+                f"{climbs[index].distance_m / 1000:.2f} km, "
+                f"{climbs[index].gain_m:.0f} m ascent"
+            ),
+            key=f"repeat_climb_candidate_{chosen_id}",
+        )
+        reference = climbs[chosen]
+        signature = ("similar-profiles", backup_version, chosen_id, reference.points[0].time_ms, reference.points[-1].time_ms)
+        if st.button("Find climb comparisons", key="find_climb_attempts"):
+            with st.spinner("Comparing this climb with recorded GPS tracks..."):
+                history = cached_recorded_tracks(str(backup), backup_version, tuple(sorted(by_id)))
+                attempts = matching_efforts(reference, history)
+                profiles = similar_climbs(reference, history, attempts)
+
+            def result_row(attempt):
+                ride = by_id[attempt.session_id]
+                seconds = round(attempt.duration_ms / 1000)
+                return {
+                    "Date and time": datetime.fromtimestamp(attempt.points[0].time_ms / 1000).astimezone().strftime(
+                        "%Y-%m-%d %H:%M"
+                    ),
+                    "Ride": ride.title,
+                    "Ride ID": ride.source_id,
+                    "Start GPS km": round(attempt.points[0].distance_m / 1000, 2),
+                    "Distance (km)": round(attempt.distance_m / 1000, 2),
+                    "Ascent (m)": round(attempt.gain_m),
+                    "Average gradient (%)": round(attempt.gain_m * 100 / attempt.distance_m, 1),
+                    "Elapsed time": f"{seconds // 60}:{seconds % 60:02d}",
+                    "Speed (km/h)": round(attempt.distance_m * 3600 / attempt.duration_ms, 1),
+                }
+
+            st.session_state["repeat_climb_results"] = {
+                "signature": signature,
+                "rows": [result_row(attempt) for attempt in sorted(
+                    attempts, key=lambda item: item.points[0].time_ms, reverse=True
+                )],
+                "similar_rows": [result_row(climb) for climb in profiles],
+            }
+        result = st.session_state.get("repeat_climb_results")
+        if result and result["signature"] == signature:
+            st.markdown("#### Possible attempts on the same climb")
+            if result["rows"]:
+                st.dataframe(
+                    result["rows"], hide_index=True,
+                    alt="Recorded attempts on the selected climb, with elapsed time and speed.",
+                )
+                st.caption(
+                    f"{len(result['rows'])} possible attempt(s). Elapsed time includes any recorded "
+                    "stops; GPS and elevation noise can shift boundaries. Start GPS km is measured "
+                    "along valid track points and may exclude gaps. Gaps over 30 seconds can split "
+                    "an attempt; overlapping recordings can appear separately. Review matches before comparing."
+                )
+            else:
+                st.info("No complete matching attempts were found for this climb.")
+            st.markdown("#### Other climbs with a similar profile")
+            st.caption(
+                "Detected climbs within 25% of the selected distance and 2 percentage points "
+                "of its average gradient, closest profiles first. These can be different hills "
+                "or repeats that GPS matching missed; they are not confirmed as the same route."
+            )
+            if result["similar_rows"]:
+                st.dataframe(
+                    result["similar_rows"], hide_index=True,
+                    alt="Other detected climbs with similar distance and average gradient.",
+                )
+            else:
+                st.info("No other detected climbs with a similar profile were found.")
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        st.error(f"Could not compare individual climbs: {exc}")
+
+
 def show_recent_climbs(rides, bikes, backup):
     st.header("Recent climbs")
-    st.caption(
-        "Gradient-band comparisons are available now. Matching individual climbs and comparing "
-        "repeat attempts is the next climbing feature."
-    )
+    show_repeated_climbs(rides, backup)
     st.write("**Uphill and downhill speed by gradient**")
     st.caption(
         "Compare equal-length periods. Gradient and speed come from approximately 200 m GPS "
