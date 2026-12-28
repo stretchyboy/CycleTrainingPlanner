@@ -134,9 +134,16 @@ there was no activity.
 
 ### Compare climbs
 
-The **Compare climbs** tab finds climb candidates in a selected ride and searches
-the local sessions backup. Choose a ride and candidate, then select **Find
-climb comparisons**. Results separate possible attempts on the same GPS path
+The **Compare climbs** tab tracks climbs you have named, or finds climb
+candidates in any ride and searches the local sessions backup. Under **A ride**,
+choose a ride and candidate; a map shows where the climb is, from Start to Top,
+with the rest of the ride for context. Then select **Find climb comparisons**. To keep a
+climb, give it a name and select **Save climb**. **Saved climbs** shows the
+latest, typical and best speed for each one, with full results for the selected
+climb, without searching again. Saved climbs (name and GPS line) are stored in
+`saved-climbs.yaml` in the app data folder, outside the repository.
+
+Results separate possible attempts on the same GPS path
 (including the selected attempt and repeats within a ride) from other detected
 climbs within 25% of its distance and 2 percentage points of its average
 gradient. Similar profiles can be different hills, or repeats that GPS

@@ -272,6 +272,7 @@ def test_compare_climbs_shows_attempts_from_selected_ride_and_history(tmp_path, 
     app.session_state["planner_tabs"] = "Compare climbs"
     app.run()
     assert not app.exception
+    assert app.get("deck_gl_json_chart")
     next(button for button in app.button if button.label == "Find climb comparisons").click().run()
     assert not app.exception
     table = next(frame for frame in app.dataframe if frame.proto.alt.startswith("Recorded attempts"))
@@ -284,6 +285,28 @@ def test_compare_climbs_shows_attempts_from_selected_ride_and_history(tmp_path, 
     app.toggle(key="climb_progress_similar").set_value(True).run()
     assert not app.exception
     assert next(item for item in app.metric if item.label == "Latest ranks").value.endswith("of 3")
+
+    def save(name):
+        app.text_input(key="new_climb_name").input(name)
+        next(button for button in app.button if button.label == "Save climb").click().run()
+        assert not app.exception
+
+    save("Test hill")
+    assert app.success
+    save("test HILL")
+    assert any("already saved" in item.value for item in app.error)
+
+    app.session_state["climb_source"] = "Saved climbs"
+    app.run()
+    assert not app.exception
+    overview = next(frame for frame in app.dataframe if frame.proto.alt.startswith("Latest, typical"))
+    assert list(overview.value["Climb"]) == ["Test hill"]
+    assert list(overview.value["Attempts"]) == [2]
+    assert any(frame.proto.alt.startswith("Recorded attempts") for frame in app.dataframe)
+
+    app.button(key="remove_saved_climb").click().run()
+    assert not app.exception
+    assert any("No climbs saved yet" in item.value for item in app.info)
 
 
 def test_climbing_comparison_in_recent_climbs_tab(tmp_path, monkeypatch):
