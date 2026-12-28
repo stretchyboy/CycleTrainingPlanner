@@ -57,13 +57,22 @@ selected session lacks it. The saved plan retains the selected session
 details. This uses session summaries, not GPS tracks.
 
 The **Target event** tab shows an estimated elapsed finish time for the active
-saved plan's route. It uses the lower-quartile speed from gradient sections in the last
-90 days. It first prioritizes rides within 5% of the route distance and within
-the larger of 50 m or 10% of its ascent; if none match, it compares rides with
-at least the route's total ascent per kilometre. With no recent gradient
-sections, it falls back to slower historical gradient or elapsed speeds and
-marks the estimate low confidence. Routes have total ascent but no full grade
-profile, so route difficulty is only an approximation.
+saved plan's route. When a terrain profile and enough gradient-speed data are
+available, it estimates the pace hill by hill, using your upper-quartile speed
+for each gradient over the last 90 days after removing outlier rides. Each
+gradient band needs at least three rides; where a band has too little data, the
+nearest available band's speed is used. Without recent gradient sections, it
+uses a more cautious historical pace when enough older data is available.
+
+Otherwise, the estimate matches whole rides by distance and ascent. It uses the
+lower-quartile gradient-section speed from the last 90 days, prioritizing rides
+within 5% of the route distance and within the larger of 50 m or 10% of its
+ascent; if none match, it compares rides with at least the route's total ascent
+per kilometre. With no recent gradient sections, it falls back to a
+lower-decile historical gradient speed. If no gradient sections are
+available, it uses lower-decile recent or historical elapsed speed instead.
+Both cases are marked low confidence. This fallback does not account for where
+the hills are.
 The estimate also slows the moving speed on long rides: 1.5% for every 10 km
 after 100 km, up to 20% in total. The rate is configurable per saved plan (0 turns
 it off). It is a cautious allowance rather than a rate measured from rides.
@@ -75,8 +84,8 @@ and during a meal stop. Rides of 100 km or more include a lunch stop around
 When the estimate uses elapsed-speed fallback because gradient data is
 unavailable, routine stops are already reflected in that pace, so no extra
 hourly short stops are added. Event rides can inform speed estimates but do
-not increase the planned stop allowance. Overlapping rides and the selected
-recording itself are excluded from the prediction.
+not increase the planned stop allowance. The selected recording is excluded
+from the prediction; overlapping rides are excluded from whole-ride matching.
 
 Below the estimate, **Route card** makes a portrait, credit-card sized card in
 route order. It uses one side if everything fits, otherwise two matching faces:
@@ -104,10 +113,8 @@ Tiles). **Download terrain heights** requests only the one-degree square names
 and keeps the files in the app data folder. Heights are smoothed to remove
 spikes from trees and buildings, so the total climbing can differ from the route
 planner's and short, sharp ramps are approximate. The page lists climbs of at
-least 25 m and adds them to the route card. The estimate then rides each 200 m at
-your upper-quartile speed for its gradient over the last 90 days (outlier rides
-removed), instead of matching whole rides by total ascent. Without recent rides
-it falls back to a cautious pace from older ones.
+least 25 m and adds them to the route card. When gradient-speed data is
+available, the estimate uses the profile in roughly 200 m sections.
 
 In the plan settings, **Use average from last 4 weeks** fills the current
 weekly distance from the cached sessions backup. It sums all recorded
