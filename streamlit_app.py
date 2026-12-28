@@ -26,7 +26,9 @@ from cycle_training_planner.routes import (
 )
 from cycle_training_planner.sessions import recent_weekly_distance
 from cycle_training_planner.storage import list_plans, load_plan, save_plan
-from cycle_training_planner.tasks import planned_tasks, sync_tasks
+from cycle_training_planner.tasks import (
+    inspect_task_duplicates, planned_tasks, repair_task_duplicates, sync_tasks,
+)
 
 
 DATA_DIR = Path(
@@ -42,6 +44,45 @@ def parse_weeks(value):
         return sorted(set(int(part.strip()) for part in value.split(",")))
     except ValueError as exc:
         raise ValueError("Week lists must contain comma-separated whole numbers.") from exc
+
+
+def _show_plan_table(weeks):
+    st.dataframe(
+        weeks,
+        alt="Weekly training plan with distances, commutes, and per-ride ascent targets.",
+        hide_index=True,
+        column_order=(
+            "week", "start", "end", "distance_km", "commute_km",
+            "long_commute_count", "long_ride_km", "long_ride_ascent_m",
+            "second_ride_km", "second_ride_ascent_m",
+            "hill_repeat_ascent_m", "weekly_ascent_target_m",
+            "other_riding_km", "reduced",
+        ),
+        column_config={
+            "long_commute_count": "Long commutes",
+            "other_riding_km": "Other riding (km)",
+            "second_ride_ascent_m": st.column_config.NumberColumn(
+                "Second ride ascent (m)",
+                format="%.0f",
+                help="Second-ride ascent target, scaled by the configured climb target percentage.",
+            ),
+            "weekly_ascent_target_m": st.column_config.NumberColumn(
+                "Weekly ascent target (m)",
+                format="%.0f",
+                help="Sum of the Long Ride, Second Ride, and Hill Repeat ascent targets.",
+            ),
+            "long_ride_ascent_m": st.column_config.NumberColumn(
+                "Long ride ascent (m)",
+                format="%.0f",
+                help="Long-ride ascent target, scaled by the configured climb target percentage.",
+            ),
+            "hill_repeat_ascent_m": st.column_config.NumberColumn(
+                "Hill Repeat ascent (m)",
+                format="%.0f",
+                help="Hill Repeat ascent target, scaled by the configured climb target percentage.",
+            ),
+        },
+    )
 
 
 def toggle_session(selection_key, widget_key, session_id):
@@ -85,17 +126,41 @@ except (OSError, ValueError, yaml.YAMLError) as exc:
     st.error(f"Could not read the plan files: {exc}")
     st.stop()
 
+active_plan_row = next((row for row in plans if row[2] == "active"), None)
+active_plan_id = active_plan_row[0] if active_plan_row else None
+if (
+    active_plan_id is not None
+    and "loaded_plan" not in st.session_state
+    and not st.session_state.get("new_draft_mode")
+):
+    try:
+        name, status, payload = load_plan(PLANS_DIR, active_plan_id)
+        st.session_state["loaded_plan"] = {
+            "id": active_plan_id, "name": name, "status": status, "payload": payload
+        }
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        st.error(f"Could not load the active plan for editing: {exc}")
+
 with st.sidebar:
     st.header("Saved plans")
     if plans:
         plan_ids = [row[0] for row in plans]
         labels = {row[0]: f"{row[1]} — {row[2]} (#{row[0]})" for row in plans}
-        selected_plan = st.selectbox("Choose a plan", plan_ids, format_func=labels.get)
+        default_plan_id = active_plan_id or plan_ids[0]
+        selected_plan = st.selectbox(
+            "Choose a plan",
+            plan_ids,
+            index=plan_ids.index(default_plan_id),
+            format_func=labels.get,
+        )
+        if active_plan_id:
+            st.caption("The active plan is selected by default. Choose a draft to edit another plan.")
         if st.button("Load for editing"):
             name, status, payload = load_plan(PLANS_DIR, selected_plan)
             st.session_state["loaded_plan"] = {
                 "id": selected_plan, "name": name, "status": status, "payload": payload
             }
+            st.session_state["new_draft_mode"] = False
             st.session_state["form_version"] = st.session_state.get("form_version", 0) + 1
             st.session_state.pop("pending_plan", None)
             st.rerun()
@@ -104,6 +169,7 @@ with st.sidebar:
     if st.button("New draft"):
         st.session_state.pop("loaded_plan", None)
         st.session_state.pop("pending_plan", None)
+        st.session_state["new_draft_mode"] = True
         st.session_state["form_version"] = st.session_state.get("form_version", 0) + 1
         st.rerun()
     with st.expander("Google connection"):
@@ -118,16 +184,22 @@ with st.sidebar:
 
 credentials_json = credentials_file.getvalue() if credentials_file else None
 recent_rides_tab, recent_climbs_tab, suggest_ride_tab, target_event_tab, plan_tab = st.tabs(
-    ["Recent rides", "Recent climbs", "Suggest a ride", "Target event", "Training plan"]
+    ["Recent rides", "Recent climbs", "Suggest a ride", "Target event", "Training plan"],
+    on_change="rerun",
+    key="planner_tabs",
 )
-with recent_rides_tab:
-    show_dashboard(DATA_DIR, PLANS_DIR, plans, credentials_json)
-with recent_climbs_tab:
-    show_recent_climbs_page(DATA_DIR)
-with suggest_ride_tab:
-    show_route_suggestions_page(DATA_DIR, PLANS_DIR, plans)
-with target_event_tab:
-    show_target_event_page(DATA_DIR, PLANS_DIR, plans)
+if recent_rides_tab.open:
+    with recent_rides_tab:
+        show_dashboard(DATA_DIR, PLANS_DIR, plans, credentials_json)
+if recent_climbs_tab.open:
+    with recent_climbs_tab:
+        show_recent_climbs_page(DATA_DIR)
+if suggest_ride_tab.open:
+    with suggest_ride_tab:
+        show_route_suggestions_page(DATA_DIR, PLANS_DIR, plans)
+if target_event_tab.open:
+    with target_event_tab:
+        show_target_event_page(DATA_DIR, PLANS_DIR, plans)
 
 with plan_tab:
     loaded = st.session_state.get("loaded_plan")
@@ -136,37 +208,20 @@ with plan_tab:
     saved_route = previous.get("route")
     version = st.session_state.get("form_version", 0)
     if loaded:
-        st.info(f"Editing: {loaded['name']} ({loaded['status']}). Changes take effect only when saved.")
-    with st.expander("Sync active plan to Google Tasks"):
-        st.caption(
-            "Creates or updates weekly total, long-ride, second-ride, commute and Hill Repeat targets "
-            "in the Cycle Training task list. Each non-commute ride task has its own ascent target; "
-            "unassigned weekly distance is context, not a required Hill Repeat distance. Tasks appear "
-            "on the last day of each window. Completion is not changed."
-        )
-        active_plan_id = next((row[0] for row in plans if row[2] == "active"), None)
-        if st.button("Sync active plan to Google Tasks", disabled=active_plan_id is None):
-            try:
-                _, _, active_payload = load_plan(PLANS_DIR, active_plan_id)
-                weeks = build_plan(active_payload["settings"], active_payload["route"])
-                targets = planned_tasks(active_plan_id, active_payload["settings"]["planName"], weeks)
-                service = tasks_service(credentials_json, DATA_DIR)
-                created, updated, stale = sync_tasks(service, DATA_DIR, targets)
-                st.success(f"Google Tasks synced: {created} created, {updated} updated.")
-                if stale:
-                    st.warning(
-                        f"{stale} previously synced target(s) are not in the active plan. "
-                        "They were not deleted; review them in Google Tasks."
-                    )
-            except (OSError, ValueError, GoogleAuthError, HttpError, webbrowser.Error) as exc:
-                st.error(f"Could not sync Google Tasks: {exc}. Some targets may already have been synced.")
-        if (DATA_DIR / "tasks-token.json").exists() and st.button("Forget Google Tasks authorization"):
-            try:
-                (DATA_DIR / "tasks-token.json").unlink()
-                st.success("Local Tasks token removed. Revoke access in your Google account to fully disconnect.")
-            except OSError as exc:
-                st.error(f"Could not remove the Google Tasks token: {exc}")
-
+        if loaded["status"] == "active":
+            st.info(
+                f"You are editing the active plan: **{loaded['name']}**. "
+                "Choose “Save changes to active plan” to keep this same plan active, or "
+                "“Save as draft copy” to leave it unchanged. Google Tasks are only synced "
+                "after saving."
+            )
+        else:
+            st.info(
+                f"You are editing the saved {loaded['status']}: **{loaded['name']}**. "
+                "The active plan stays unchanged unless you choose “Set as active plan”."
+            )
+    elif st.session_state.get("new_draft_mode") and active_plan_id is not None:
+        st.info("You are creating a new draft. The active plan below is shown for reference and will not be changed.")
     st.header("1. Choose an event route")
     source_options = ["Google Drive routes backup", "Google Drive sessions backup", "Upload route GPX"]
     if saved_route:
@@ -464,42 +519,7 @@ with plan_tab:
             f"**{pending['settings']['planName']}** · Event: {pending['settings']['event_date']} · "
             f"Route: {pending['route']['name']} · Target ascent: {ascent_label}"
         )
-        st.dataframe(
-            pending["weeks"],
-            alt="Weekly training plan with distances, commutes, and per-ride ascent targets.",
-            hide_index=True,
-            column_order=(
-                "week", "start", "end", "distance_km", "commute_km",
-                "long_commute_count", "long_ride_km", "long_ride_ascent_m",
-                "second_ride_km", "second_ride_ascent_m",
-                "hill_repeat_ascent_m", "weekly_ascent_target_m",
-                "other_riding_km", "reduced",
-            ),
-            column_config={
-                "long_commute_count": "Long commutes",
-                "other_riding_km": "Other riding (km)",
-                "second_ride_ascent_m": st.column_config.NumberColumn(
-                    "Second ride ascent (m)",
-                    format="%.0f",
-                    help="Second-ride ascent target, scaled by the configured climb target percentage.",
-                ),
-                "weekly_ascent_target_m": st.column_config.NumberColumn(
-                    "Weekly ascent target (m)",
-                    format="%.0f",
-                    help="Sum of the Long Ride, Second Ride, and Hill Repeat ascent targets.",
-                ),
-                "long_ride_ascent_m": st.column_config.NumberColumn(
-                    "Long ride ascent (m)",
-                    format="%.0f",
-                    help="Long-ride ascent target, scaled by the configured climb target percentage.",
-                ),
-                "hill_repeat_ascent_m": st.column_config.NumberColumn(
-                    "Hill Repeat ascent (m)",
-                    format="%.0f",
-                    help="Hill Repeat ascent target, scaled by the configured climb target percentage.",
-                ),
-            },
-        )
+        _show_plan_table(pending["weeks"])
         st.caption(
             "Each non-commute riding task gets an ascent target from its own planned distance and "
             "the event route's ascent per kilometre, scaled by the climb target percentage. Weekly "
@@ -516,11 +536,17 @@ with plan_tab:
             )
         draft_col, active_col = st.columns(2)
         with draft_col:
-            if loaded and loaded["status"] == "active":
-                st.caption("Saving a draft creates a copy and leaves the active plan unchanged.")
-            save_draft = st.button("Save draft")
+            save_draft_label = (
+                "Save as draft copy" if loaded and loaded["status"] == "active" else "Save draft"
+            )
+            save_draft = st.button(save_draft_label)
         with active_col:
-            save_active = st.button("Set active (not synced)", disabled=not confirmed)
+            save_active_label = (
+                "Save changes to active plan"
+                if loaded and loaded["status"] == "active"
+                else "Set as active plan"
+            )
+            save_active = st.button(save_active_label, disabled=not confirmed)
         if save_draft or save_active:
             try:
                 payload = {key: pending[key] for key in ("settings", "route", "weeks")}
@@ -532,7 +558,217 @@ with plan_tab:
                     "id": plan_id, "name": pending["settings"]["planName"],
                     "status": "active" if save_active else "draft", "payload": payload,
                 }
+                st.session_state["new_draft_mode"] = False
+                plans = list_plans(PLANS_DIR)
+                active_plan_row = next((row for row in plans if row[2] == "active"), None)
+                active_plan_id = active_plan_row[0] if active_plan_row else None
                 st.session_state.pop("pending_plan")
                 st.success("Plan saved." if save_draft else "Active plan saved. Sync its targets to Google Tasks when ready.")
             except (OSError, ValueError, yaml.YAMLError) as exc:
                 st.error(f"Could not save the plan: {exc}")
+
+    display_plan = st.session_state.get("loaded_plan")
+    if not pending and not st.session_state.get("pending_plan"):
+        if display_plan is None:
+            if active_plan_id is not None:
+                try:
+                    name, status, payload = load_plan(PLANS_DIR, active_plan_id)
+                    display_plan = {
+                        "id": active_plan_id, "name": name, "status": status, "payload": payload
+                    }
+                except (OSError, ValueError, yaml.YAMLError) as exc:
+                    st.error(f"Could not load the active plan: {exc}")
+        if display_plan is not None:
+            try:
+                payload = display_plan["payload"]
+                weeks = payload.get("weeks") or build_plan(payload["settings"], payload["route"])
+                route = payload["route"]
+                target_ascent = route["ascent_m"]
+                ascent_label = f"{target_ascent:.0f} m" if target_ascent is not None else "not available"
+                heading = "Active plan" if display_plan["status"] == "active" else "Loaded draft"
+                if st.session_state.get("new_draft_mode") and display_plan["status"] == "active":
+                    heading = "Active plan (reference)"
+                st.header(heading)
+                st.write(
+                    f"**{display_plan['name']}** · Event: {payload['settings']['event_date']} · "
+                    f"Route: {route['name']} · Target ascent: {ascent_label}"
+                )
+                _show_plan_table(weeks)
+            except (KeyError, TypeError, ValueError) as exc:
+                st.error(f"Could not display the saved plan: {exc}")
+
+    pending_unsaved = st.session_state.get("pending_plan")
+    loaded_plan = st.session_state.get("loaded_plan")
+    sync_plan_is_active = (
+        not pending_unsaved
+        and active_plan_id is not None
+        and loaded_plan is not None
+        and loaded_plan["id"] == active_plan_id
+        and loaded_plan["status"] == "active"
+    )
+    if sync_plan_is_active:
+        try:
+            active_payload = loaded_plan["payload"]
+            weeks = build_plan(active_payload["settings"], active_payload["route"])
+            targets = planned_tasks(
+                active_plan_id, active_payload["settings"]["planName"], weeks
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            targets = {}
+            st.error(f"Could not prepare active-plan Google Tasks: {exc}")
+        st.header("Sync the active plan")
+        st.caption(
+            "This plan is active. Create or update its weekly total, long-ride, second-ride, "
+            "commute and Hill Repeat targets in Google Tasks. Existing completion status is preserved."
+        )
+        if st.button("Sync active plan to Google Tasks", disabled=not targets):
+            try:
+                service = tasks_service(credentials_json, DATA_DIR)
+                created, updated, stale = sync_tasks(service, DATA_DIR, targets)
+                st.success(f"Google Tasks synced: {created} created, {updated} updated.")
+                if stale:
+                    st.warning(
+                        f"{stale} previously synced target(s) are not in the active plan. "
+                        "They were not deleted; review them in Google Tasks."
+                    )
+            except (OSError, ValueError, GoogleAuthError, HttpError, webbrowser.Error) as exc:
+                st.error(f"Could not sync Google Tasks: {exc}. Some targets may already have been synced.")
+        review_key = "task_duplicate_review"
+        review = st.session_state.get(review_key)
+        if review and review["active_plan_id"] != active_plan_id:
+            st.session_state.pop(review_key, None)
+            review = None
+        with st.expander("Review duplicate Google Tasks"):
+            st.caption(
+                "This check only reads Google Tasks. Repair keeps completed tasks, removes only "
+                "unfinished duplicates after confirmation, and syncs the kept tasks to this active plan. "
+                "Do not edit your Google Tasks while repair is running."
+            )
+            if st.button("Scan active plan for duplicates", disabled=not targets):
+                st.session_state.pop(review_key, None)
+                try:
+                    service = tasks_service(credentials_json, DATA_DIR)
+                    groups, snapshots = inspect_task_duplicates(service, DATA_DIR, targets)
+                    st.session_state[review_key] = {
+                        "active_plan_id": active_plan_id,
+                        "groups": groups,
+                        "snapshots": snapshots,
+                    }
+                    st.session_state["confirm_duplicate_task_repair"] = False
+                except (OSError, ValueError, GoogleAuthError, HttpError, webbrowser.Error) as exc:
+                    st.error(f"Could not inspect Google Tasks: {exc}")
+
+            review = st.session_state.get(review_key)
+            if review and review["active_plan_id"] == active_plan_id:
+                groups = review["groups"]
+                if not groups:
+                    st.success("No duplicate tasks were found for this active plan.")
+                else:
+                    rows = [
+                        {
+                            "Target": group["title"],
+                            "Task ID": task["id"],
+                            "Task title": task["title"],
+                            "Notes": task["notes"],
+                            "Status": task["status"],
+                            "Due": task["due"],
+                            "Active plan mapping": task["active_mapped"],
+                            "Other saved mapping": task["mapped"] and not task["active_mapped"],
+                            "Plan marker": task["marker"],
+                        }
+                        for group in groups
+                        for task in group["tasks"]
+                    ]
+                    st.warning(
+                        f"Found duplicates for {len(groups)} active-plan target(s). "
+                        "Nothing has been changed yet."
+                    )
+                    st.dataframe(
+                        rows,
+                        alt="Duplicate Google Tasks and their completion status.",
+                        hide_index=True,
+                    )
+                    keep_ids = {}
+                    blocked = False
+                    for index, group in enumerate(groups):
+                        task_labels = {
+                            task["id"]: (
+                                f"{task['id']} — {task['status']} — "
+                                f"{task['due'] or 'no due date'}"
+                                f"{' — active plan mapping' if task['active_mapped'] else ''}"
+                                f"{' — other saved mapping' if task['mapped'] and not task['active_mapped'] else ''}"
+                            )
+                            for task in group["tasks"]
+                        }
+                        if group["completed_count"] > 1:
+                            st.error(
+                                f"{group['title']}: multiple copies are completed. "
+                                "Repair will not delete a completed task; resolve this target manually."
+                            )
+                            blocked = True
+                            continue
+                        if group["completed_count"] == 1:
+                            keep_id = next(
+                                task["id"] for task in group["tasks"]
+                                if task["status"] == "completed"
+                            )
+                            st.caption(f"{group['title']}: keeping completed task {keep_id}.")
+                        else:
+                            options = [task["id"] for task in group["tasks"]]
+                            recommendation = group["recommended_keep_id"]
+                            if recommendation is None:
+                                options.insert(0, "")
+                                task_labels[""] = "Choose which task to keep"
+                            keep_id = st.selectbox(
+                                f"Keep for {group['title']}",
+                                options,
+                                index=options.index(recommendation) if recommendation else 0,
+                                format_func=task_labels.get,
+                                key=f"duplicate_task_keep_{group['identity'].replace('|', '_')}",
+                            )
+                            if not keep_id:
+                                blocked = True
+                        if keep_id:
+                            keep_ids[group["identity"]] = keep_id
+
+                    if not blocked and len(keep_ids) == len(groups):
+                        to_delete = sum(
+                            len(group["tasks"]) - 1
+                            for group in groups
+                        )
+                        confirmed = st.checkbox(
+                            f"I reviewed the list. Delete the {to_delete} unfinished duplicate task(s), "
+                            "keep completed tasks, and sync the kept tasks to this active plan.",
+                            key="confirm_duplicate_task_repair",
+                        )
+                        if st.button(
+                            "Repair duplicates and sync active plan",
+                            disabled=not confirmed,
+                        ):
+                            try:
+                                service = tasks_service(credentials_json, DATA_DIR)
+                                deleted, created, updated, stale = repair_task_duplicates(
+                                    service, DATA_DIR, targets, keep_ids, review["snapshots"]
+                                )
+                                st.session_state.pop(review_key, None)
+                                st.success(
+                                    f"Duplicate repair complete: {deleted} removed, "
+                                    f"{created} created, {updated} updated."
+                                )
+                                if stale:
+                                    st.warning(
+                                        f"{stale} older target(s) remain outside the active plan; "
+                                        "they were not deleted."
+                                    )
+                            except (OSError, ValueError, GoogleAuthError, HttpError, webbrowser.Error) as exc:
+                                st.session_state.pop(review_key, None)
+                                st.error(
+                                    f"Could not complete duplicate repair: {exc}. "
+                                    "Some deletions may already have succeeded; scan again before syncing."
+                                )
+        if (DATA_DIR / "tasks-token.json").exists() and st.button("Forget Google Tasks authorization"):
+            try:
+                (DATA_DIR / "tasks-token.json").unlink()
+                st.success("Local Tasks token removed. Revoke access in your Google account to fully disconnect.")
+            except OSError as exc:
+                st.error(f"Could not remove the Google Tasks token: {exc}")

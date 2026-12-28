@@ -14,7 +14,9 @@ from httplib2 import Response
 from streamlit.testing.v1 import AppTest
 
 from cycle_training_planner import Plan
-from cycle_training_planner.calendar_sync import calendar_start_date, sync_ride_events
+from cycle_training_planner.calendar_sync import (
+    calendar_start_date, last_calendar_id, sync_ride_events,
+)
 from cycle_training_planner.drive import drive_service, refresh_routes_backup, refresh_sessions_backup, tasks_service
 from cycle_training_planner.plan_builder import build_plan
 from cycle_training_planner.progress import Ride, completed_target_keys, rides_from_backup, week_progress
@@ -27,7 +29,10 @@ from cycle_training_planner.sessions import recent_weekly_distance
 from cycle_training_planner.storage import (
     default_plan_id, list_plans, load_default_plan, load_plan, save_plan,
 )
-from cycle_training_planner.tasks import complete_tasks, planned_tasks, sync_tasks
+from cycle_training_planner.tasks import (
+    complete_tasks, inspect_task_duplicates, planned_tasks,
+    repair_task_duplicates, sync_tasks,
+)
 
 
 @pytest.fixture
@@ -418,6 +423,7 @@ class FakeTasksService:
         self.names = [{"id": "list-1", "title": "Cycle Training"}]
         self.insert_count = 0
         self.patch_count = 0
+        self.delete_count = 0
         self.etag_version = 0
         self.precondition_failures = 0
 
@@ -465,6 +471,29 @@ class FakeTasksService:
             return dict(self.items[task])
         request.action = action
         return request
+
+    def delete(self, tasklist, task):
+        request = FakeTaskRequest(None)
+
+        def action():
+            current = self.items[task]
+            if request.headers.get("If-Match") != current.get("etag"):
+                raise HttpError(Response({"status": "412"}), b'{"error": {"message": "Precondition check failed."}}')
+            self.delete_count += 1
+            current["deleted"] = True
+            self.bump_etag(current)
+            return {}
+        request.action = action
+        return request
+
+
+def duplicate_fake_tasks(service):
+    for task_id, task in list(service.items.items()):
+        duplicate = dict(task)
+        duplicate["id"] = f"copy-{task_id}"
+        duplicate["status"] = "needsAction"
+        service.bump_etag(duplicate)
+        service.items[duplicate["id"]] = duplicate
 
 
 @pytest.fixture
@@ -554,6 +583,259 @@ def test_tasks_sync_is_repeatable_and_preserves_completion(tmp_path, task_weeks)
     assert service.items["2"]["status"] == "completed"
     assert "65 km" in service.items["2"]["title"]
     assert (tmp_path / "tasks-sync.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_tasks_sync_reuses_legacy_targets_after_plan_id_changes(tmp_path, task_weeks):
+    service = FakeTasksService()
+    old_targets = planned_tasks("old-plan.yaml", "Test", task_weeks)
+    for key, body in old_targets.items():
+        identity = "|".join(key.rsplit("|", 2)[-2:])
+        body["notes"] = body["notes"].replace(
+            f"CycleTrainingPlanner target: {identity}",
+            f"CycleTrainingPlanner target: {key}",
+        )
+    assert sync_tasks(service, tmp_path, old_targets) == (4, 0, 0)
+    service.items["2"]["status"] = "completed"
+
+    task_weeks[0]["long_ride_km"] = 65
+    new_targets = planned_tasks("new-plan.yaml", "Test", task_weeks)
+    assert sync_tasks(service, tmp_path, new_targets) == (0, 4, 0)
+    assert len(service.items) == 4
+    assert service.items["2"]["status"] == "completed"
+    assert service.items["2"]["title"].endswith("65 km")
+    assert sync_tasks(service, tmp_path, new_targets) == (0, 0, 0)
+
+
+def test_tasks_sync_stops_instead_of_adding_to_existing_duplicates(tmp_path, task_weeks):
+    service = FakeTasksService()
+    old_targets = planned_tasks("old-plan.yaml", "Test", task_weeks)
+    assert sync_tasks(service, tmp_path, old_targets) == (4, 0, 0)
+    duplicate = dict(service.items["1"])
+    duplicate["id"] = "duplicate"
+    service.items["duplicate"] = duplicate
+
+    new_targets = planned_tasks("new-plan.yaml", "Test", task_weeks)
+    with pytest.raises(ValueError, match="More than one Google Task matches"):
+        sync_tasks(service, tmp_path, new_targets)
+
+    assert service.insert_count == 4
+    assert len(service.items) == 5
+
+
+def test_duplicate_repair_keeps_completed_tasks_and_updates_active_targets(tmp_path, task_weeks):
+    service = FakeTasksService()
+    old_targets = planned_tasks("old-plan.yaml", "Test", task_weeks)
+    for key, body in old_targets.items():
+        identity = "|".join(key.rsplit("|", 2)[-2:])
+        body["notes"] = body["notes"].replace(
+            f"CycleTrainingPlanner target: {identity}",
+            f"CycleTrainingPlanner target: {key}",
+        )
+    assert sync_tasks(service, tmp_path, old_targets) == (4, 0, 0)
+    service.items["1"]["status"] = "completed"
+    service.items["2"]["status"] = "completed"
+    duplicate_fake_tasks(service)
+
+    task_weeks[0]["long_ride_km"] = 65
+    active_targets = planned_tasks("active-plan.yaml", "Test", task_weeks)
+    groups, snapshots = inspect_task_duplicates(service, tmp_path, active_targets)
+    assert len(groups) == 4
+    assert groups[0]["recommended_keep_id"] == "1"
+    assert groups[1]["recommended_keep_id"] == "2"
+    keep_ids = {group["identity"]: group["recommended_keep_id"] for group in groups}
+
+    deleted, created, updated, stale = repair_task_duplicates(
+        service, tmp_path, active_targets, keep_ids, snapshots
+    )
+
+    assert (deleted, created, updated, stale) == (4, 0, 4, 0)
+    assert service.delete_count == 4
+    assert service.items["1"]["status"] == "completed"
+    assert service.items["2"]["status"] == "completed"
+    assert service.items["2"]["title"].endswith("65 km")
+    assert sum(not task.get("deleted") for task in service.items.values()) == 4
+    state = json.loads((tmp_path / "tasks-sync.json").read_text())
+    entries = state["lists"]["list-1"]
+    assert [entries[key]["id"] for key in active_targets] == ["1", "2", "3", "4"]
+
+
+def test_duplicate_repair_refuses_to_delete_multiple_completed_copies(tmp_path, task_weeks):
+    service = FakeTasksService()
+    targets = planned_tasks("plan.yaml", "Test", task_weeks)
+    sync_tasks(service, tmp_path, targets)
+    duplicate_fake_tasks(service)
+    service.items["1"]["status"] = "completed"
+    service.items["copy-1"]["status"] = "completed"
+    groups, snapshots = inspect_task_duplicates(service, tmp_path, targets)
+    keep_ids = {group["identity"]: group["recommended_keep_id"] or "1" for group in groups}
+    before = (tmp_path / "tasks-sync.json").read_text()
+
+    with pytest.raises(ValueError, match="multiple completed tasks"):
+        repair_task_duplicates(service, tmp_path, targets, keep_ids, snapshots)
+
+    assert service.delete_count == 0
+    assert (tmp_path / "tasks-sync.json").read_text() == before
+
+
+def test_duplicate_repair_requires_a_fresh_review(tmp_path, task_weeks):
+    service = FakeTasksService()
+    targets = planned_tasks("plan.yaml", "Test", task_weeks)
+    sync_tasks(service, tmp_path, targets)
+    duplicate_fake_tasks(service)
+    groups, snapshots = inspect_task_duplicates(service, tmp_path, targets)
+    keep_ids = {group["identity"]: group["recommended_keep_id"] for group in groups}
+    service.items["copy-1"]["status"] = "completed"
+    service.bump_etag(service.items["copy-1"])
+
+    with pytest.raises(ValueError, match="changed after review"):
+        repair_task_duplicates(service, tmp_path, targets, keep_ids, snapshots)
+
+    assert service.delete_count == 0
+
+
+def test_duplicate_repair_handles_position_and_etag_changes_after_its_own_deletions(
+    tmp_path, task_weeks, monkeypatch
+):
+    service = FakeTasksService()
+    targets = planned_tasks("plan.yaml", "Test", task_weeks)
+    sync_tasks(service, tmp_path, targets)
+    service.items["1"]["status"] = "completed"
+    duplicate_fake_tasks(service)
+    groups, snapshots = inspect_task_duplicates(service, tmp_path, targets)
+    keep_ids = {group["identity"]: group["recommended_keep_id"] for group in groups}
+    original_delete = service.delete
+
+    def delete_and_change_etags(tasklist, task):
+        request = original_delete(tasklist, task)
+        original_action = request.action
+
+        def action():
+            result = original_action()
+            for other in service.items.values():
+                if not other.get("deleted"):
+                    other["position"] = str(service.delete_count)
+                    service.bump_etag(other)
+            return result
+
+        request.action = action
+        return request
+
+    monkeypatch.setattr(service, "delete", delete_and_change_etags)
+    assert repair_task_duplicates(service, tmp_path, targets, keep_ids, snapshots) == (4, 0, 0, 0)
+    assert service.items["1"]["status"] == "completed"
+
+
+@pytest.mark.parametrize("change", ["status", "notes", "assignmentInfo", "parent"])
+def test_duplicate_repair_stops_on_substantive_changes_after_a_deletion(
+    tmp_path, task_weeks, monkeypatch, change
+):
+    service = FakeTasksService()
+    targets = planned_tasks("plan.yaml", "Test", task_weeks)
+    sync_tasks(service, tmp_path, targets)
+    duplicate_fake_tasks(service)
+    groups, snapshots = inspect_task_duplicates(service, tmp_path, targets)
+    keep_ids = {group["identity"]: group["recommended_keep_id"] for group in groups}
+    original_delete = service.delete
+
+    def delete_and_change_task(tasklist, task):
+        request = original_delete(tasklist, task)
+        original_action = request.action
+
+        def action():
+            result = original_action()
+            if service.delete_count == 1:
+                next_task = service.items["copy-2"]
+                next_task[change] = {
+                    "status": "completed", "notes": "edited",
+                    "assignmentInfo": {"type": "assigned"}, "parent": "another-task",
+                }[change]
+                service.bump_etag(next_task)
+            return result
+
+        request.action = action
+        return request
+
+    monkeypatch.setattr(service, "delete", delete_and_change_task)
+    with pytest.raises(ValueError, match="changed after review"):
+        repair_task_duplicates(service, tmp_path, targets, keep_ids, snapshots)
+    assert service.delete_count == 1
+    assert not service.items["copy-2"].get("deleted")
+
+
+def test_duplicate_repair_checks_position_before_first_deletion(tmp_path, task_weeks, monkeypatch):
+    service = FakeTasksService()
+    targets = planned_tasks("plan.yaml", "Test", task_weeks)
+    sync_tasks(service, tmp_path, targets)
+    duplicate_fake_tasks(service)
+    groups, snapshots = inspect_task_duplicates(service, tmp_path, targets)
+    keep_ids = {group["identity"]: group["recommended_keep_id"] for group in groups}
+    original_get = service.get
+
+    def get_with_changed_position(tasklist, task):
+        service.items[task]["position"] = "changed"
+        service.bump_etag(service.items[task])
+        return original_get(tasklist, task)
+
+    monkeypatch.setattr(service, "get", get_with_changed_position)
+    with pytest.raises(ValueError, match=r"changed after review \(position, etag\)"):
+        repair_task_duplicates(service, tmp_path, targets, keep_ids, snapshots)
+    assert service.delete_count == 0
+
+
+def test_duplicate_repair_can_resume_after_partial_deletion(tmp_path, task_weeks, monkeypatch):
+    service = FakeTasksService()
+    targets = planned_tasks("plan.yaml", "Test", task_weeks)
+    sync_tasks(service, tmp_path, targets)
+    service.items["1"]["status"] = "completed"
+    duplicate_fake_tasks(service)
+    groups, snapshots = inspect_task_duplicates(service, tmp_path, targets)
+    keep_ids = {group["identity"]: group["recommended_keep_id"] for group in groups}
+    original_delete = service.delete
+
+    def interrupt_after_one(tasklist, task):
+        if service.delete_count:
+            raise ValueError("Simulated interruption")
+        return original_delete(tasklist, task)
+
+    monkeypatch.setattr(service, "delete", interrupt_after_one)
+    with pytest.raises(ValueError, match="Simulated interruption"):
+        repair_task_duplicates(service, tmp_path, targets, keep_ids, snapshots)
+    assert service.delete_count == 1
+
+    monkeypatch.setattr(service, "delete", original_delete)
+    groups, snapshots = inspect_task_duplicates(service, tmp_path, targets)
+    keep_ids = {group["identity"]: group["recommended_keep_id"] for group in groups}
+    assert len(groups) == 3
+    assert repair_task_duplicates(service, tmp_path, targets, keep_ids, snapshots) == (3, 0, 0, 0)
+    assert service.items["1"]["status"] == "completed"
+    assert sync_tasks(service, tmp_path, targets) == (0, 0, 0)
+
+
+def test_duplicate_repair_checks_version_again_at_delete(tmp_path, task_weeks, monkeypatch):
+    service = FakeTasksService()
+    targets = planned_tasks("plan.yaml", "Test", task_weeks)
+    sync_tasks(service, tmp_path, targets)
+    duplicate_fake_tasks(service)
+    groups, snapshots = inspect_task_duplicates(service, tmp_path, targets)
+    keep_ids = {group["identity"]: group["recommended_keep_id"] for group in groups}
+    original_delete = service.delete
+
+    def change_after_get(tasklist, task):
+        request = original_delete(tasklist, task)
+        original_action = request.action
+
+        def action():
+            service.items[task]["status"] = "completed"
+            service.bump_etag(service.items[task])
+            return original_action()
+
+        request.action = action
+        return request
+
+    monkeypatch.setattr(service, "delete", change_after_get)
+    with pytest.raises(HttpError):
+        repair_task_duplicates(service, tmp_path, targets, keep_ids, snapshots)
+    assert service.delete_count == 0
 
 
 def test_tasks_sync_reports_conflicts_and_missing_targets(tmp_path, task_weeks):
@@ -746,6 +1028,9 @@ def test_streamlit_syncs_only_active_plan_targets(tmp_path, monkeypatch, setting
     authorize = Mock(return_value=service)
     monkeypatch.setattr("cycle_training_planner.drive.tasks_service", authorize)
     app = AppTest.from_file(str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30).run()
+    assert len(app.dataframe) == 1
+    assert any(element.value == "Active plan" for element in app.header)
+    assert any("You are editing the active plan" in item.value for item in app.info)
     next(button for button in app.button if button.label == "Sync active plan to Google Tasks").click().run()
 
     assert not app.exception
@@ -753,6 +1038,73 @@ def test_streamlit_syncs_only_active_plan_targets(tmp_path, monkeypatch, setting
     assert authorize.call_count == 1
     assert service.items
     assert any("Commute" in item["title"] for item in service.items.values())
+
+
+def test_streamlit_hides_task_sync_when_a_draft_is_loaded(tmp_path, monkeypatch, settings, route):
+    plans_dir = tmp_path / "plans"
+    active_settings = {**settings, "planName": "Active plan"}
+    draft_settings = {**settings, "planName": "Draft plan"}
+    save_plan(plans_dir, "Active plan", {"settings": active_settings, "route": route}, active=True)
+    draft_id = save_plan(
+        plans_dir, "Draft plan", {"settings": draft_settings, "route": route}, active=False
+    )
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("CYCLE_PLANNER_PLANS_DIR", str(plans_dir))
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30).run()
+
+    sync_label = "Sync active plan to Google Tasks"
+    assert any(button.label == sync_label for button in app.button)
+    next(control for control in app.selectbox if control.label == "Choose a plan").set_value(draft_id).run()
+    next(button for button in app.button if button.label == "Load for editing").click().run()
+
+    assert not app.exception
+    assert not any(button.label == sync_label for button in app.button)
+    assert any("You are editing the saved draft" in item.value for item in app.info)
+    next(button for button in app.button if button.label == "New draft").click().run()
+    assert not app.exception
+    assert not any(button.label == sync_label for button in app.button)
+    assert any(element.value == "Active plan (reference)" for element in app.header)
+
+
+def test_streamlit_duplicate_repair_requires_review_and_confirmation(
+    tmp_path, monkeypatch, settings, route
+):
+    plans_dir = tmp_path / "plans"
+    active_id = save_plan(
+        plans_dir, settings["planName"], {"settings": settings, "route": route}, active=True
+    )
+    data_dir = tmp_path / "data" / "cycle-training-planner"
+    service = FakeTasksService()
+    targets = planned_tasks(
+        active_id,
+        settings["planName"],
+        build_plan(settings, route),
+    )
+    sync_tasks(service, data_dir, targets)
+    target_count = len(targets)
+    service.items["1"]["status"] = "completed"
+    service.items["2"]["status"] = "completed"
+    duplicate_fake_tasks(service)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("CYCLE_PLANNER_PLANS_DIR", str(plans_dir))
+    monkeypatch.setattr("cycle_training_planner.drive.tasks_service", Mock(return_value=service))
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30).run()
+
+    next(button for button in app.button if button.label == "Scan active plan for duplicates").click().run()
+    assert not app.exception
+    assert service.delete_count == 0
+    assert any("Nothing has been changed yet" in item.value for item in app.warning)
+
+    next(
+        checkbox for checkbox in app.checkbox
+        if checkbox.label.startswith("I reviewed the list.")
+    ).check().run()
+    assert service.delete_count == 0
+    next(button for button in app.button if button.label == "Repair duplicates and sync active plan").click().run()
+
+    assert not app.exception
+    assert service.delete_count == target_count
+    assert any("Duplicate repair complete" in item.value for item in app.success)
 
 
 def test_streamlit_refresh_uses_chosen_credentials(tmp_path, monkeypatch):
@@ -828,7 +1180,7 @@ def test_streamlit_filters_routes_by_name_and_handles_no_matches(tmp_path, monke
     assert all("Peak" in option for option in routes.options)
     routes.set_value(Route("Peak Loop", 100.0, 500.0, "BikeComputer routes backup", "1")).run()
     next(button for button in app.button if button.label == "Generate plan").click().run()
-    next(button for button in app.button if button.label == "Set active (not synced)").click().run()
+    next(button for button in app.button if button.label == "Set as active plan").click().run()
     assert load_default_plan(tmp_path / "plans")["route"]["name"] == "Peak Loop"
 
     next(field for field in app.text_input if field.label == "Search routes").set_value("no match").run()
@@ -862,7 +1214,7 @@ def test_streamlit_uses_selected_session_for_a_plan(tmp_path, monkeypatch):
     next(control for control in app.checkbox if control.label.startswith("Hill ride")).check().run()
     next(button for button in app.button if button.label == "Generate plan").click().run()
     assert not app.exception
-    next(button for button in app.button if button.label == "Set active (not synced)").click().run()
+    next(button for button in app.button if button.label == "Set as active plan").click().run()
     route = load_default_plan(tmp_path / "plans")["route"]
     assert route["distance_km"] == 105.5
     assert route["ascent_m"] == 1200
@@ -896,7 +1248,7 @@ def test_streamlit_combines_sessions_across_search_and_preserves_saved_parts(tmp
     assert any("Possible overlap" in warning.value for warning in app.warning)
     assert any("incomplete" in element.value for element in app.markdown)
     next(button for button in app.button if button.label == "Generate plan").click().run()
-    next(button for button in app.button if button.label == "Set active (not synced)").click().run()
+    next(button for button in app.button if button.label == "Set as active plan").click().run()
     route = load_default_plan(tmp_path / "plans")["route"]
     assert route["distance_km"] == 75
     assert route["ascent_m"] is None
@@ -906,7 +1258,7 @@ def test_streamlit_combines_sessions_across_search_and_preserves_saved_parts(tmp
     next(button for button in app.button if button.label == "Load for editing").click().run()
     assert any("Possible overlap" in warning.value for warning in app.warning)
     next(button for button in app.button if button.label == "Generate plan").click().run()
-    next(button for button in app.button if button.label == "Set active (not synced)").click().run()
+    next(button for button in app.button if button.label == "Save changes to active plan").click().run()
     assert load_default_plan(tmp_path / "plans")["route"]["sessions"] == route["sessions"]
     assert not app.exception
 
@@ -1005,7 +1357,7 @@ def test_streamlit_generates_and_saves_default_plan(tmp_path, monkeypatch):
     displayed = app.dataframe[0].proto.column_order
     assert "long_commute_count" in displayed
     assert not {"standard_commute_count", "standard_commute_km", "long_commute_km"} & set(displayed)
-    next(button for button in app.button if button.label == "Set active (not synced)").click().run()
+    next(button for button in app.button if button.label == "Set as active plan").click().run()
     assert not app.exception
     plan = load_default_plan(tmp_path / "plans")
     assert plan["route"]["distance_km"] == 100
@@ -1020,7 +1372,7 @@ def test_streamlit_generates_and_saves_default_plan(tmp_path, monkeypatch):
     ).set_value(175)
     next(button for button in app.button if button.label == "Generate plan").click().run()
     assert not app.exception
-    next(button for button in app.button if button.label == "Save draft").click().run()
+    next(button for button in app.button if button.label == "Save as draft copy").click().run()
     assert not app.exception
     assert load_default_plan(tmp_path / "plans")["settings"]["currentWeeklyDistance"] == 0
     plans = list_plans(tmp_path / "plans")
@@ -1220,10 +1572,33 @@ def test_calendar_cutoff_and_overlap_prevent_duplicate_imports(tmp_path):
     assert sync_ride_events(service, tmp_path, "primary", [old, new], [], date(2027, 1, 5), date(2027, 1, 10)) == (1, 0)
     assert "ctpride1" not in service.items
     assert calendar_start_date(tmp_path, "primary") == date(2027, 1, 5)
+    assert last_calendar_id(tmp_path) == "primary"
     overlap = Ride(3, "Overlap", "Training", new.start + timedelta(minutes=30), 3600000, 10, None)
     with pytest.raises(ValueError, match="overlap"):
         sync_ride_events(service, tmp_path, "primary", [new, overlap], [], date(2027, 1, 5), date(2027, 1, 10))
     assert service.insert_count == 1
+
+
+def test_last_calendar_id_is_saved_for_the_next_session(tmp_path):
+    calendar_id = "cycle-training@example.com"
+    assert last_calendar_id(tmp_path) == "primary"
+
+    assert sync_ride_events(
+        FakeCalendarService(), tmp_path, calendar_id, [], [], date.today(),
+    ) == (0, 0)
+
+    assert last_calendar_id(tmp_path) == calendar_id
+
+
+def test_last_calendar_id_migrates_from_existing_calendar_mappings(tmp_path):
+    calendar_id = "cycle-training@example.com"
+    (tmp_path / "calendar-sync.json").write_text(json.dumps({
+        "version": 1,
+        "calendars": {calendar_id: {}},
+        "first_dates": {calendar_id: "2027-01-05"},
+    }))
+
+    assert last_calendar_id(tmp_path) == calendar_id
 
 
 def test_calendar_does_not_create_future_or_unfinished_events(tmp_path):
@@ -1276,7 +1651,9 @@ def test_daily_dashboard_syncs_ride_and_met_targets(tmp_path, monkeypatch, setti
     monkeypatch.setattr("cycle_training_planner.drive.tasks_service", authorize_tasks)
     monkeypatch.setattr("cycle_training_planner.drive.drive_service", authorize_drive)
     monkeypatch.setattr("cycle_training_planner.drive.refresh_routes_backup", refresh)
-    app = AppTest.from_file(str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30).run()
+    app = AppTest.from_file(
+        str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30,
+    ).run()
     assert not app.exception
     assert any("Recent rides" in item.value for item in app.header)
     assert any("100.0" in item.value for item in app.subheader)
@@ -1285,11 +1662,17 @@ def test_daily_dashboard_syncs_ride_and_met_targets(tmp_path, monkeypatch, setti
     next(button for button in app.button if button.label == "Sync targets and complete met tasks").click().run()
     assert any(item["status"] == "completed" for item in tasks.items.values())
     assert any("completed" in item.value for item in app.success)
+    calendar_id = "cycle-training@example.com"
+    next(control for control in app.text_input if control.label == "Calendar ID").set_value(calendar_id).run()
     next(button for button in app.button if button.label == "Sync new rides to Google Calendar").click().run()
     assert not app.exception
     assert calendar.insert_count == 1
+    assert last_calendar_id(data) == calendar_id
     assert "Week 1 total" in calendar.items["ctpride1"]["description"]
     next(button for button in app.button if button.label == "Refresh sessions").click().run()
+    next(control for control in app.radio if control.label == "Route source").set_value(
+        "Google Drive routes backup"
+    ).run()
     next(button for button in app.button if button.label == "Refresh routes from Google Drive").click().run()
     next(button for button in app.button if button.label == "Sync active plan to Google Tasks").click().run()
     assert not app.exception
@@ -1363,7 +1746,11 @@ def test_daily_dashboard_suggests_a_confirmed_nearby_route(tmp_path, monkeypatch
     save_plan(plans_dir, settings["planName"], {"settings": settings, "route": route}, active=True)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("CYCLE_PLANNER_PLANS_DIR", str(plans_dir))
-    app = AppTest.from_file(str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30).run()
+    app = AppTest.from_file(
+        str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30,
+    )
+    app.session_state["planner_tabs"] = "Suggest a ride"
+    app.run()
     assert not app.exception
 
     next(button for button in app.button if button.label == "Suggest a route for the next target").click().run()

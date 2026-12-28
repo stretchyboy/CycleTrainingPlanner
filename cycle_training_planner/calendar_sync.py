@@ -27,6 +27,17 @@ def calendar_start_date(data_dir, calendar_id):
     return date.fromisoformat(value) if value else date.today()
 
 
+def last_calendar_id(data_dir):
+    state = _read_state(Path(data_dir) / "calendar-sync.json")
+    if "last_calendar_id" in state:
+        value = state["last_calendar_id"]
+    else:
+        value = next(reversed(state["calendars"]), "primary")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Google Calendar sync state has an invalid last calendar ID.")
+    return value
+
+
 def _get_event(service, calendar_id, event_id):
     try:
         return service.events().get(calendarId=calendar_id, eventId=event_id).execute()
@@ -71,6 +82,7 @@ def sync_ride_events(service, data_dir, calendar_id, rides, progress, since, tod
     if not isinstance(dates, dict):
         raise ValueError("Google Calendar sync state is invalid; restore it before syncing.")
     dates[calendar_id] = since.isoformat()
+    state["last_calendar_id"] = calendar_id
     save_private_json(path, state)
     created = skipped = 0
     for ride in candidates:

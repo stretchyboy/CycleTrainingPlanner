@@ -263,7 +263,9 @@ def test_target_event_tab_shows_an_elapsed_estimate_when_gradient_tracks_are_una
 
     app = AppTest.from_file(
         str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30,
-    ).run()
+    )
+    app.session_state["planner_tabs"] = "Target event"
+    app.run()
 
     assert not app.exception
     metrics = {item.label: item.value for item in app.metric}

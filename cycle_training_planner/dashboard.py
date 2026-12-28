@@ -11,7 +11,7 @@ import yaml
 from google.auth.exceptions import GoogleAuthError
 from googleapiclient.errors import HttpError
 
-from .calendar_sync import calendar_start_date, sync_ride_events
+from .calendar_sync import calendar_start_date, last_calendar_id, sync_ride_events
 from .climbing import (
     ANALYSIS_VERSION, climb_sections, climbing_chart_rows, compare_climbing, comparison_periods,
 )
@@ -612,9 +612,6 @@ def show_recent_climbs(rides, bikes, backup):
     if not rides:
         st.info("No rides are available for climbing analysis.")
         return
-    if not st.checkbox("Show climbing comparison", key="show_climbing"):
-        return
-
     today = date.today()
     now = datetime.now().astimezone().timestamp()
     dated = [ride for ride in rides if ride.start is not None and ride.start.date() <= today]
@@ -745,6 +742,7 @@ def show_dashboard(data_dir, plans_dir, plans, credentials_json):
         except (OSError, ValueError, sqlite3.Error, GoogleAuthError, HttpError, webbrowser.Error) as exc:
             st.error(f"Could not refresh the sessions backup: {exc}")
 
+    sync_area = st.container()
     backup = data_dir / "backuped_sessions.db"
     rides = None
     if backup.is_file():
@@ -853,12 +851,19 @@ def show_dashboard(data_dir, plans_dir, plans, credentials_json):
             except (OSError, ValueError, sqlite3.Error) as exc:
                 st.error(f"Could not build ride reports: {exc}")
 
-    with st.expander("Sync completed rides to Google Calendar"):
+    with sync_area.expander("Sync completed rides to Google Calendar"):
         st.caption(
             "Creates events for rides from the selected date onward. Existing ride events are never changed. "
             "Select an earlier date only if you want to backfill history."
         )
-        calendar_id = st.text_input("Calendar ID", value="primary", key="daily_calendar_id")
+        try:
+            calendar_default = last_calendar_id(data_dir)
+        except (OSError, ValueError, TypeError) as exc:
+            st.error(f"Could not read the saved Calendar ID: {exc}")
+            calendar_default = "primary"
+        calendar_id = st.text_input(
+            "Calendar ID", value=calendar_default, key="daily_calendar_id",
+        )
         try:
             first_date = calendar_start_date(data_dir, calendar_id)
         except (OSError, ValueError, TypeError) as exc:
@@ -883,7 +888,7 @@ def show_dashboard(data_dir, plans_dir, plans, credentials_json):
             except OSError as exc:
                 st.error(f"Could not remove Google Calendar authorization: {exc}")
 
-    with st.expander("Sync and complete Google Tasks"):
+    with sync_area.expander("Sync and complete Google Tasks"):
         st.caption(
             "Updates active-plan targets and completes those met by recorded rides. "
             "Manual completions are preserved; uncertain weeks are not automatically completed."

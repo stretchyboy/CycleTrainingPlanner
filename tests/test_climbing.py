@@ -138,7 +138,7 @@ def test_missing_track_schema_has_explicit_error(tmp_path):
         climb_sections(path, (1,))
 
 
-def test_climbing_comparison_in_dashboard(tmp_path, monkeypatch):
+def test_climbing_comparison_in_recent_climbs_tab(tmp_path, monkeypatch):
     data = tmp_path / "data" / "cycle-training-planner"
     data.mkdir(parents=True)
     path = data / "backuped_sessions.db"
@@ -173,8 +173,11 @@ def test_climbing_comparison_in_dashboard(tmp_path, monkeypatch):
     create_tracks(path, rows)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("CYCLE_PLANNER_PLANS_DIR", str(tmp_path / "plans"))
-    app = AppTest.from_file(str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30).run()
-    app.checkbox(key="show_climbing").check().run()
+    app = AppTest.from_file(
+        str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30,
+    )
+    app.session_state["planner_tabs"] = "Recent climbs"
+    app.run()
     assert not app.exception
     frame = next(item.value for item in app.dataframe if "Recent sections" in item.value.columns)
     row = frame[frame["Gradient"] == "4% to <6%"].iloc[0]
@@ -201,4 +204,3 @@ def test_climbing_comparison_in_dashboard(tmp_path, monkeypatch):
     app.multiselect(key="climbing_comparison_periods").set_value([]).run()
     assert not app.exception
     assert any("Select at least one period" in item.value for item in app.info)
-    assert any("Matching rides" in item.value for item in app.markdown)

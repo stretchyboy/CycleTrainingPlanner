@@ -133,6 +133,7 @@ credentials.json
 client_secret*.json
 token.json
 drive-token.json
+calendar-sync.json
 .streamlit/secrets.toml
 backup_routes.db
 backuped_sessions.db

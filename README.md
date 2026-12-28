@@ -86,6 +86,9 @@ hosted deployment needs a different authentication setup. Cached backup data
 and the authorization token are stored under
 `$XDG_DATA_HOME/cycle-training-planner/`, or
 `~/.local/share/cycle-training-planner/` when `XDG_DATA_HOME` is unset.
+Calendar sync state, including the last-used Calendar ID, is kept in a private
+local `calendar-sync.json` there and is not committed to the repository. After
+the first sync, the Calendar ID is restored in the Recent rides tab.
 
 ### Recent rides and sync
 
@@ -128,8 +131,8 @@ there was no activity.
 
 ### Recent climbs
 
-Select **Show climbing comparison** to compare typical speed at different
-gradients over selected 28-, 84- or 365-day periods. Choose consecutive
+The tab compares typical speed at different gradients over selected 28-, 84-
+or 365-day periods. Choose consecutive
 periods, the same time in previous years, summer periods centered on July 1
 for each available year, or any combination. Every period uses the selected
 number of days. Year-on-year periods end on the same month and day; 29 February
@@ -193,6 +196,10 @@ Enable the Google Tasks API in the same Google Cloud project and create a
 Google Tasks list named `Cycle Training`. After saving an active plan, open
 **Sync active plan to Google Tasks** and sync. The first sync requests separate
 permission to manage Tasks, using the same JSON selected in **Google connection**.
+The active plan is selected and loaded for editing by default. Its weekly table
+stays visible; task sync appears only while editing the active plan. Loading a
+draft hides sync, and editing the active plan lets you save changes without
+changing which plan is active.
 Weekly totals, long rides, second rides, commutes, and Hill Repeats appear on
 the final day of their window. The configurable climb percentage (default
 150%) is applied to each non-commute task's planned distance using the event
@@ -203,8 +210,17 @@ Repeats, not a required distance for the short session. Weekly climb tasks
 complete when recorded non-commute ascent meets the target.
 
 Sync is manual and affects only the active plan. Repeating it updates existing
-app-managed tasks while preserving completion status. Tasks edited in Google
-or deleted since sync are reported as conflicts rather than overwritten.
+app-managed tasks while preserving completion status, including across saved
+plan ID changes. If multiple Google Tasks match one target, sync stops and
+reports the duplicate IDs. Under the active plan, **Review duplicate Google
+Tasks** scans without changing anything. Its repair action keeps completed
+tasks, lets you choose which unfinished copy to keep when needed, then requires
+confirmation before deleting unfinished extras and syncing the kept tasks.
+Targets with multiple completed copies or tasks assigned from another Google
+service are left for manual review. Do not edit Google Tasks while repair is
+running. If repair stops, scan again to review remaining duplicates; some
+deletions may already have succeeded. Tasks edited in Google or deleted since
+sync are reported as conflicts rather than overwritten.
 Targets no longer in the active plan are reported but not deleted; review
 them manually. Local sync mappings and the separate Tasks token are stored
 privately in the data directory. Keep both when moving the app. The separate

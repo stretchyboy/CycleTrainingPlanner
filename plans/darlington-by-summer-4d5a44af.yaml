@@ -25,12 +25,10 @@ settings:
   restWeeks: []
   nonCommuteWeeks:
   - 1
-  - 7
-  - 13
+  - 8
   - 14
-  - 22
-  - 30
-  - 31
+  - 15
+  - 23
 route:
   name: To Darlington
   distance_km: 157.023193359375
