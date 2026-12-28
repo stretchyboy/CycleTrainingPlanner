@@ -621,6 +621,7 @@ The application should distinguish its own data from third-party exports:
 - [x] Access the latest named Drive backups and read local copies.
 - [x] Import route summaries and route GPX uploads; read session summaries.
 - [x] Build the dated Streamlit plan builder and save drafts and an active plan.
+- [x] Add configurable ascent targets per Long Ride, Second Ride and Hill Repeat; exclude commute distance from the weekly climb target.
 - [x] Manually sync active-plan weekly, long-ride, second-ride and commute
   targets to Google Tasks.
 - [x] Make recent rides and planned-versus-actual progress the main screen.
