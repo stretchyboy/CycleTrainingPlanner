@@ -68,6 +68,13 @@ def tasks_service(credentials_json, data_dir):
     )
 
 
+def calendar_service(credentials_json, data_dir):
+    return _google_service(
+        credentials_json, data_dir, ["https://www.googleapis.com/auth/calendar.events"],
+        "calendar-token.json", "calendar", "v3", "Google Calendar",
+    )
+
+
 def _file_md5(path):
     digest = hashlib.md5()
     with path.open("rb") as source:

@@ -1,0 +1,316 @@
+import json
+import sqlite3
+import webbrowser
+from datetime import date, datetime, timedelta
+
+import streamlit as st
+import yaml
+from google.auth.exceptions import GoogleAuthError
+from googleapiclient.errors import HttpError
+
+from .calendar_sync import calendar_start_date, sync_ride_events
+from .drive import calendar_service, drive_service, refresh_sessions_backup, tasks_service
+from .plan_builder import build_plan
+from .progress import completed_target_keys, overlapping_rides, rides_from_backup, week_progress
+from .reporting import bikes_from_backup, weekly_history
+from .storage import load_plan
+from .tasks import complete_tasks, planned_tasks, sync_tasks
+
+
+def show_ride_reporting(rides, bikes):
+    st.subheader("Ride reporting")
+    today = date.today()
+    dated = [ride for ride in rides if ride.start is not None and ride.start.date() <= today]
+    undated = sum(ride.start is None for ride in rides)
+    if undated:
+        st.warning(f"{undated} ride(s) have no start date and cannot be included in date-based reports.")
+    if not dated:
+        st.info("No dated rides are available for reporting.")
+        return
+
+    periods = {"Last 28 days": 28, "Last 84 days": 84, "Last 365 days": 365, "All recorded rides": None}
+    period = st.selectbox("Reporting period", list(periods), index=1, key="report_period")
+    days = periods[period]
+    first = today - timedelta(days=days - 1) if days is not None else min(ride.start.date() for ride in dated)
+    categories = sorted({ride.category for ride in dated}, key=str.casefold)
+    selected_categories = st.multiselect("Ride categories", categories, default=categories, key="report_categories")
+
+    bike_options = {}
+    if bikes is not None:
+        for ride in dated:
+            bike = bikes.get(ride.source_id)
+            if bike:
+                bike_options[str(bike.source_id)] = f"{bike.name} (#{bike.source_id})"
+            else:
+                bike_options["unknown"] = "Bike unavailable"
+        selected_bikes = st.multiselect(
+            "Bikes", sorted(bike_options, key=lambda key: bike_options[key].casefold()),
+            default=sorted(bike_options, key=lambda key: bike_options[key].casefold()),
+            format_func=bike_options.get, key="report_bikes",
+        )
+    else:
+        selected_bikes = []
+        st.caption("Bike details are unavailable in this backup.")
+
+    def bike_key(ride):
+        bike = bikes.get(ride.source_id) if bikes is not None else None
+        return str(bike.source_id) if bike else "unknown"
+
+    selected = [
+        ride for ride in dated
+        if first <= ride.start.date() <= today and ride.category in selected_categories
+        and (bikes is None or bike_key(ride) in selected_bikes)
+    ]
+    st.caption(
+        f"Recorded rides from {first.isoformat()} to {today.isoformat()}; "
+        "empty weeks mean no matching rides in the cached backup, not proof of no activity."
+    )
+    if not selected:
+        st.info("No rides match the selected period and filters.")
+        return
+
+    selected_ids = {ride.source_id for ride in selected}
+    overlaps = [
+        (first_ride, second_ride) for first_ride, second_ride in overlapping_rides(dated)
+        if first_ride.source_id in selected_ids or second_ride.source_id in selected_ids
+    ]
+    if overlaps:
+        problem_ids = sorted({ride.source_id for pair in overlaps for ride in pair})
+        st.warning(
+            "Possible overlapping recordings may be counted more than once: "
+            + ", ".join(f"#{source_id}" for source_id in problem_ids)
+        )
+    now = datetime.now().astimezone().timestamp()
+    unfinished = [
+        ride.source_id for ride in selected
+        if ride.elapsed_ms is not None and ride.start.timestamp() + ride.elapsed_ms / 1000 > now
+    ]
+    if unfinished:
+        st.warning(
+            "These recordings have not ended according to their timestamps: "
+            + ", ".join(f"#{source_id}" for source_id in unfinished)
+        )
+    distances = [ride.distance_km for ride in selected if ride.distance_km is not None]
+    ascents = [ride.ascent_m for ride in selected if ride.ascent_m is not None]
+    speeds = [ride for ride in selected if ride.distance_km is not None and ride.elapsed_ms is not None]
+    first_col, second_col, third_col, fourth_col = st.columns(4)
+    first_col.metric("Recorded rides", len(selected))
+    second_col.metric("Known distance", f"{sum(distances):.1f} km" if distances else "Unavailable")
+    third_col.metric("Known ascent", f"{sum(ascents):,.0f} m" if ascents else "Unavailable")
+    fourth_col.metric(
+        "Elapsed average speed",
+        f"{sum(ride.distance_km for ride in speeds) * 3600000 / sum(ride.elapsed_ms for ride in speeds):.1f} km/h"
+        if speeds else "Unavailable",
+    )
+    st.caption(
+        f"Distance available for {len(distances)}/{len(selected)} rides; "
+        f"ascent for {len(ascents)}/{len(selected)}; "
+        f"speed uses distance and elapsed time from {len(speeds)}/{len(selected)} rides, including stops."
+    )
+
+    weeks = weekly_history(selected, first, today)
+    rows = [{
+        "Week starting": item["start"].isoformat(), "Rides": item["rides"],
+        "Distance (km)": item["distance_km"], "Ascent (m)": item["ascent_m"],
+        "4-week average (km)": item["rolling_km"],
+        "Partial week": item["partial"],
+    } for item in weeks]
+    st.write("**Weekly distance**")
+    st.bar_chart(rows, x="Week starting", y="Distance (km)")
+    if any(item["ascent_m"] is not None and item["rides"] for item in weeks):
+        st.write("**Weekly ascent**")
+        st.bar_chart(rows, x="Week starting", y="Ascent (m)")
+    else:
+        st.info("Complete weekly ascent is unavailable for the selected rides.")
+    if any(item["rolling_km"] is not None for item in weeks):
+        st.write("**Four-week average distance**")
+        st.line_chart(rows, x="Week starting", y="4-week average (km)")
+    else:
+        st.info("A four-week average needs four complete weeks with known distances.")
+    st.caption(
+        "Weeks are Monday to Sunday. The first and last may be partial; the four-week average "
+        "uses complete weeks only. A week's distance or ascent is blank if any ride lacks that value."
+    )
+    st.dataframe(list(reversed(rows)), hide_index=True)
+
+    if len(speeds) > 1:
+        st.write("**Elapsed speed by ride**")
+        speed_rows = [{
+            "Ride start": ride.start.strftime("%Y-%m-%d %H:%M"),
+            "Elapsed average (km/h)": ride.distance_km * 3600000 / ride.elapsed_ms,
+        } for ride in sorted(speeds, key=lambda ride: ride.start)]
+        st.line_chart(speed_rows, x="Ride start", y="Elapsed average (km/h)")
+        st.caption("Elapsed speed includes stops; terrain, bike and conditions also affect comparisons.")
+
+    st.write("**Matching rides**")
+    st.caption("Bike weights are current backup values, not verified historical or loaded weights.")
+    ride_rows = []
+    for ride in selected:
+        bike = bikes.get(ride.source_id) if bikes is not None else None
+        ride_rows.append({
+            "Date": ride.start.strftime("%Y-%m-%d %H:%M"),
+            "Ride": ride.title, "Category": ride.category, "Bike": bike.name if bike else "Unavailable",
+            "Bike weight (kg)": bike.weight_kg if bike else None,
+            "Distance (km)": ride.distance_km, "Ascent (m)": ride.ascent_m,
+            "Elapsed time (h)": round(ride.elapsed_ms / 3600000, 2) if ride.elapsed_ms is not None else None,
+            "Elapsed average (km/h)": (
+                round(ride.distance_km * 3600000 / ride.elapsed_ms, 1)
+                if ride.distance_km is not None and ride.elapsed_ms is not None else None
+            ),
+        })
+    st.dataframe(ride_rows, hide_index=True)
+
+
+def show_dashboard(data_dir, plans_dir, plans, credentials_json):
+    st.header("Daily ride review")
+    st.caption("Refresh the BikeComputer backup, review progress, then sync rides and targets.")
+    if st.button("Refresh sessions for daily review"):
+        try:
+            service = drive_service(credentials_json, data_dir)
+            _, metadata, changed = refresh_sessions_backup(service, data_dir)
+            st.success(
+                f"{'Downloaded' if changed else 'Already up to date'}; "
+                f"Drive modified time: {metadata['modifiedTime']}"
+            )
+        except (OSError, ValueError, sqlite3.Error, GoogleAuthError, HttpError, webbrowser.Error) as exc:
+            st.error(f"Could not refresh the sessions backup: {exc}")
+
+    backup = data_dir / "backuped_sessions.db"
+    rides = None
+    if backup.is_file():
+        try:
+            metadata = data_dir / "sessions-backup.json"
+            if metadata.is_file():
+                st.caption(f"Sessions backup modified in Google Drive: {json.loads(metadata.read_text())['modifiedTime']}")
+            else:
+                st.warning("The sessions backup has no timestamp; its freshness is unknown.")
+            rides = rides_from_backup(backup)
+        except (OSError, ValueError, KeyError, OverflowError, sqlite3.Error) as exc:
+            st.error(f"Could not read the sessions backup for daily review: {exc}")
+    else:
+        st.info("Refresh the sessions backup to review rides.")
+
+    active_id = next((item[0] for item in plans if item[2] == "active"), None)
+    weeks = None
+    plan_name = None
+    if active_id:
+        try:
+            plan_name, _, payload = load_plan(plans_dir, active_id)
+            weeks = build_plan(payload["settings"], payload["route"])
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            st.error(f"Could not build the active plan: {exc}")
+    else:
+        st.info("Save an active plan to compare rides with targets.")
+
+    progress = week_progress(weeks, rides) if weeks is not None and rides is not None else []
+    if progress:
+        today = date.today()
+        current = next((item for item in progress if item["week"]["start"] <= today.isoformat() <= item["week"]["end"]), None)
+        if current:
+            week = current["week"]
+            st.subheader(f"This week: {current['total_km']:.1f} / {week['distance_km']:g} km")
+            st.caption("Recorded in the cached backup; refresh for the latest rides.")
+            st.write(
+                f"Long ride: {current['long_ride_km']:.1f} / {week['long_ride_km']:g} km · "
+                f"Training ride: {current['second_ride_km']:.1f} / {week['second_ride_km']:g} km · "
+                f"Commutes: {current['normal_commutes']} normal, {current['long_commutes']} long"
+            )
+            st.caption(
+                f"Commute distance: {current['commute_km']:.1f} / {week['commute_km']:g} km; "
+                f"planned: {week['standard_commute_count']} normal and {week['long_commute_count']} long."
+            )
+            ascent = current["long_ride_ascent_m"]
+            target_ascent = week["long_ride_ascent_m"]
+            st.caption(
+                f"Longest ride ascent: {f'{ascent:g} m' if ascent is not None else 'unavailable'}; "
+                f"target: {f'{target_ascent:g} m' if target_ascent is not None else 'unavailable'}. "
+                "Ascent does not determine task completion."
+            )
+        else:
+            st.info("Today is outside the active plan.")
+        if any(item["unplaced"] or item["incomplete"] or item["overlaps"] for item in progress):
+            st.warning(
+                "Some rides have missing dates, distance or duration, have not ended, or overlap. "
+                "Affected totals may be inaccurate and their targets will not be automatically completed."
+            )
+            problem_ids = sorted({
+                ride.source_id
+                for item in progress
+                for ride in (
+                    item["unplaced"] + item["incomplete"]
+                    + [ride for pair in item["overlaps"] for ride in pair]
+                )
+            })
+            st.caption("Rides to review: " + ", ".join(f"#{source_id}" for source_id in problem_ids))
+        completed_weeks = [item for item in progress if item["week"]["start"] <= today.isoformat()][-8:]
+        if completed_weeks:
+            st.subheader("Recent weekly progress")
+            rows = [{
+                "Week starting": item["week"]["start"],
+                "Recorded km": round(item["total_km"], 1),
+                "Target km": item["week"]["distance_km"],
+                "Rides": len(item["rides"]),
+                "Status": "Review data" if item["unplaced"] or item["incomplete"] or item["overlaps"] else "Ready",
+            } for item in completed_weeks]
+            if len(rows) > 1:
+                st.line_chart(rows, x="Week starting", y=["Recorded km", "Target km"])
+            st.dataframe(list(reversed(rows)), hide_index=True)
+
+    if rides is not None:
+        if not rides:
+            st.info("No rides were found in the backup.")
+        else:
+            try:
+                bikes = bikes_from_backup(backup)
+                show_ride_reporting(rides, bikes)
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                st.error(f"Could not build ride reports: {exc}")
+
+    with st.expander("Sync completed rides to Google Calendar"):
+        st.caption(
+            "Creates events for rides from the selected date onward. Existing ride events are never changed. "
+            "Select an earlier date only if you want to backfill history."
+        )
+        calendar_id = st.text_input("Calendar ID", value="primary", key="daily_calendar_id")
+        try:
+            first_date = calendar_start_date(data_dir, calendar_id)
+        except (OSError, ValueError, TypeError) as exc:
+            st.error(f"Could not read the Calendar sync start date: {exc}")
+            first_date = date.today()
+        since = st.date_input(
+            "First ride date to sync", value=first_date, key=f"daily_calendar_since_{calendar_id}",
+        )
+        if st.button("Sync new rides to Google Calendar", disabled=rides is None):
+            try:
+                service = calendar_service(credentials_json, data_dir)
+                created, existing = sync_ride_events(service, data_dir, calendar_id, rides, progress, since)
+                st.success(f"Google Calendar: {created} ride events created; {existing} already existed.")
+                if any(ride.start is None for ride in rides):
+                    st.warning("Rides without a start date were not synced.")
+            except (OSError, ValueError, GoogleAuthError, HttpError, webbrowser.Error) as exc:
+                st.error(f"Could not sync rides to Google Calendar: {exc}. Some rides may already have been synced.")
+        if (data_dir / "calendar-token.json").exists() and st.button("Forget Google Calendar authorization"):
+            try:
+                (data_dir / "calendar-token.json").unlink()
+                st.success("Local Calendar token removed. Revoke access in your Google account to fully disconnect.")
+            except OSError as exc:
+                st.error(f"Could not remove Google Calendar authorization: {exc}")
+
+    with st.expander("Sync and complete Google Tasks"):
+        st.caption(
+            "Updates active-plan targets and completes those met by recorded rides. "
+            "Manual completions are preserved; uncertain weeks are not automatically completed."
+        )
+        if st.button("Sync targets and complete met tasks", disabled=not progress):
+            try:
+                targets = planned_tasks(active_id, plan_name, weeks)
+                service = tasks_service(credentials_json, data_dir)
+                created, updated, stale = sync_tasks(service, data_dir, targets)
+                count = complete_tasks(service, data_dir, targets, completed_target_keys(active_id, progress))
+                st.success(
+                    f"Google Tasks: {created} created, {updated} updated, {count} completed."
+                )
+                if stale:
+                    st.warning(f"{stale} old target(s) were not deleted; review them in Google Tasks.")
+            except (OSError, ValueError, GoogleAuthError, HttpError, webbrowser.Error) as exc:
+                st.error(f"Could not sync Google Tasks: {exc}. Some targets may already have been synced.")

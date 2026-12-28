@@ -14,8 +14,10 @@ from httplib2 import Response
 from streamlit.testing.v1 import AppTest
 
 from cycle_training_planner import Plan
+from cycle_training_planner.calendar_sync import calendar_start_date, sync_ride_events
 from cycle_training_planner.drive import drive_service, refresh_routes_backup, refresh_sessions_backup, tasks_service
 from cycle_training_planner.plan_builder import build_plan
+from cycle_training_planner.progress import Ride, completed_target_keys, rides_from_backup, week_progress
 from cycle_training_planner.routes import (
     Route, Session, combine_sessions, overlapping_sessions, route_from_gpx,
     routes_from_backup, sessions_from_backup,
@@ -24,7 +26,7 @@ from cycle_training_planner.sessions import recent_weekly_distance
 from cycle_training_planner.storage import (
     default_plan_id, list_plans, load_default_plan, load_plan, save_plan,
 )
-from cycle_training_planner.tasks import planned_tasks, sync_tasks
+from cycle_training_planner.tasks import complete_tasks, planned_tasks, sync_tasks
 
 
 @pytest.fixture
@@ -913,3 +915,214 @@ def test_streamlit_shows_unavailable_ascent_for_route_without_elevation(tmp_path
     assert not app.error
     assert any("Target ascent: not available" in item.value for item in app.markdown)
     assert app.dataframe[0].value["long_ride_ascent_m"].isna().all()
+
+
+def test_daily_progress_uses_tab_index_week_and_categories(tmp_path, task_weeks):
+    path = tmp_path / "sessions.db"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE tabs (_id INTEGER, tab_index INTEGER, title TEXT)")
+        db.executemany("INSERT INTO tabs VALUES (?, ?, ?)", [
+            (10, 0, "Commuting "), (11, 1, "Training "), (12, 2, "Long ride"),
+            (13, 3, "Event"), (14, 4, "Travel"),
+        ])
+        db.execute(
+            "CREATE TABLE sessions (_id INTEGER, title TEXT, cat INTEGER, starttime INTEGER, "
+            "overalltime INTEGER, distance FLOAT, meters INTEGER)"
+        )
+        def timestamp(hour):
+            return int(datetime(2027, 1, 4, hour).timestamp() * 1000)
+
+        db.executemany("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?)", [
+            (1, "Normal", 0, timestamp(1), 3600000, 6400, 0),
+            (2, "Long commute", 0, timestamp(3), 3600000, 8600, 20),
+            (3, "Event", 3, timestamp(5), 3600000, 60000, None),
+            (4, "Training", 1, timestamp(7), 3600000, 25000, 50),
+            (5, "Other", 4, timestamp(9), 3600000, 1000, 0),
+        ])
+    rides = rides_from_backup(path)
+    assert next(ride for ride in rides if ride.source_id == 3).category == "Event"
+    result = week_progress(task_weeks, rides, date(2027, 1, 10))[0]
+    assert result["total_km"] == pytest.approx(101)
+    assert (result["normal_commutes"], result["long_commutes"]) == (1, 1)
+    assert result["met"] == {"weekly", "long", "second", "commute"}
+    assert completed_target_keys("plan.yaml", [result]) == {
+        f"plan.yaml|2027-01-04|{kind}" for kind in ("weekly", "long", "second", "commute")
+    }
+
+
+def test_daily_progress_threshold_and_ambiguous_rides_block_completion(task_weeks):
+    start = datetime(2027, 1, 4, 9).astimezone()
+    rides = [
+        Ride(1, "At threshold", "Commuting", start, 3600000, 6.4, None),
+        Ride(2, "Above threshold", "Commuting", start + timedelta(hours=2), 3600000, 6.401, None),
+        Ride(3, "Long", "Long ride", start + timedelta(hours=4), 3600000, 60, None),
+    ]
+    result = week_progress(task_weeks, rides, date(2027, 1, 10))[0]
+    assert (result["normal_commutes"], result["long_commutes"]) == (1, 1)
+    assert result["met"] == {"long"}
+    rides.append(Ride(4, "Overlap", "Training", start + timedelta(hours=4, minutes=30), 3600000, 25, None))
+    result = week_progress(task_weeks, rides, date(2027, 1, 10))[0]
+    assert result["overlaps"]
+    assert result["met"] == set()
+
+    task_weeks[0]["long_commute_km"] = 0.7
+    exact = Ride(5, "Exact", "Commuting", start, 3600000, 0.56, None)
+    result = week_progress(task_weeks, [exact], date(2027, 1, 10))[0]
+    assert (result["normal_commutes"], result["long_commutes"]) == (1, 0)
+
+
+def test_complete_tasks_is_repeatable_and_respects_edits(tmp_path, task_weeks):
+    service = FakeTasksService()
+    targets = planned_tasks("plan.yaml", "Test", task_weeks)
+    sync_tasks(service, tmp_path, targets)
+    key = "plan.yaml|2027-01-04|long"
+    service.precondition_failures = 1
+    assert complete_tasks(service, tmp_path, targets, {key}) == 1
+    assert service.items["2"]["status"] == "completed"
+    assert complete_tasks(service, tmp_path, targets, {key}) == 0
+    service.items["3"]["notes"] += "\nManual edit"
+    with pytest.raises(ValueError, match="edited in Google Tasks"):
+        complete_tasks(service, tmp_path, targets, {"plan.yaml|2027-01-04|second"})
+    assert service.items["3"]["status"] == "needsAction"
+
+
+def test_long_and_second_targets_require_one_sufficient_ride(task_weeks):
+    start = datetime(2027, 1, 4, 9).astimezone()
+    rides = [
+        Ride(1, "Event", "Event", start, 3600000, 30, None),
+        Ride(2, "Long", "Long ride", start + timedelta(hours=2), 3600000, 30, None),
+        Ride(3, "Training 1", "Training", start + timedelta(hours=4), 3600000, 15, None),
+        Ride(4, "Training 2", "Training", start + timedelta(hours=6), 3600000, 15, None),
+    ]
+    result = week_progress(task_weeks, rides, date(2027, 1, 10))[0]
+    assert result["total_km"] == 90
+    assert "long" not in result["met"]
+    assert "second" not in result["met"]
+
+
+class FakeCalendarService:
+    def __init__(self):
+        self.items = {}
+        self.insert_count = 0
+
+    def events(self):
+        return self
+
+    def get(self, calendarId, eventId):
+        def action():
+            if eventId not in self.items:
+                raise HttpError(Response({"status": "404"}), b'{"error": {"message": "Not found"}}')
+            return self.items[eventId].copy()
+        return FakeTaskRequest(action)
+
+    def insert(self, calendarId, body):
+        def action():
+            self.insert_count += 1
+            self.items[body["id"]] = dict(body)
+            return body
+        return FakeTaskRequest(action)
+
+
+def test_calendar_creates_once_without_modifying_events(tmp_path, task_weeks):
+    start = datetime(2027, 1, 4, 9).astimezone()
+    ride = Ride(1, "Event", "Event", start, 3600000, 60, 200)
+    progress = week_progress(task_weeks, [ride], date(2027, 1, 10))
+    service = FakeCalendarService()
+    assert sync_ride_events(service, tmp_path, "primary", [ride], progress, date(2027, 1, 4), date(2027, 1, 10)) == (1, 0)
+    event = service.items["ctpride1"]
+    assert "Long ride: 60 of 60 km" in event["description"]
+    event["summary"] = "Manual edit"
+    assert sync_ride_events(service, tmp_path, "primary", [ride], progress, date(2027, 1, 4), date(2027, 1, 10)) == (0, 1)
+    assert event["summary"] == "Manual edit"
+    assert service.insert_count == 1
+    (tmp_path / "calendar-sync.json").unlink()
+    assert sync_ride_events(service, tmp_path, "primary", [ride], progress, date(2027, 1, 4), date(2027, 1, 10)) == (0, 1)
+    del service.items["ctpride1"]
+    with pytest.raises(ValueError, match="missing"):
+        sync_ride_events(service, tmp_path, "primary", [ride], progress, date(2027, 1, 4), date(2027, 1, 10))
+
+
+def test_calendar_cutoff_and_overlap_prevent_duplicate_imports(tmp_path):
+    start = datetime(2027, 1, 4, 9).astimezone()
+    old = Ride(1, "Old", "Training", start, 3600000, 20, None)
+    new = Ride(2, "New", "Training", start + timedelta(days=1), 3600000, 20, None)
+    service = FakeCalendarService()
+    assert sync_ride_events(service, tmp_path, "primary", [old, new], [], date(2027, 1, 5), date(2027, 1, 10)) == (1, 0)
+    assert "ctpride1" not in service.items
+    assert calendar_start_date(tmp_path, "primary") == date(2027, 1, 5)
+    overlap = Ride(3, "Overlap", "Training", new.start + timedelta(minutes=30), 3600000, 10, None)
+    with pytest.raises(ValueError, match="overlap"):
+        sync_ride_events(service, tmp_path, "primary", [new, overlap], [], date(2027, 1, 5), date(2027, 1, 10))
+    assert service.insert_count == 1
+
+
+def test_calendar_does_not_create_future_or_unfinished_events(tmp_path):
+    start = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    ride = Ride(1, "Not finished", "Training", start, 172800000, 20, None)
+    service = FakeCalendarService()
+    with pytest.raises(ValueError, match="has not ended"):
+        sync_ride_events(service, tmp_path, "primary", [ride], [], date.today())
+    assert service.insert_count == 0
+
+
+def test_daily_dashboard_syncs_ride_and_met_targets(tmp_path, monkeypatch, settings, route):
+    data = tmp_path / "data" / "cycle-training-planner"
+    data.mkdir(parents=True)
+    with sqlite3.connect(data / "backuped_sessions.db") as db:
+        db.execute("CREATE TABLE tabs (_id INTEGER, tab_index INTEGER, title TEXT)")
+        db.execute("INSERT INTO tabs VALUES (5, 3, 'Event')")
+        db.execute(
+            "CREATE TABLE sessions (_id INTEGER, title TEXT, cat INTEGER, starttime INTEGER, "
+            "overalltime INTEGER, distance FLOAT, meters INTEGER)"
+        )
+        start = int(datetime.combine(date.today(), time.min).timestamp() * 1000)
+        db.execute("INSERT INTO sessions VALUES (1, 'Event ride', 3, ?, 1000, 100000, 500)", (start,))
+    (data / "sessions-backup.json").write_text('{"modifiedTime": "2027-01-01T00:00:00Z"}')
+    settings.update(
+        start_date=date.today().isoformat(),
+        event_date=(date.today() + timedelta(weeks=8)).isoformat(),
+        currentWeeklyDistance=1, currentLRDistance=1, commutesPerWeek=0,
+        commutesPerRestWeek=0, maxLongCommutes=0, taperWeeks=1,
+    )
+    plans_dir = tmp_path / "plans"
+    save_plan(plans_dir, settings["planName"], {"settings": settings, "route": route}, active=True)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("CYCLE_PLANNER_PLANS_DIR", str(plans_dir))
+    tasks = FakeTasksService()
+    calendar = FakeCalendarService()
+    chosen = io.BytesIO(b'{"installed": {"client_id": "shared"}}')
+    monkeypatch.setattr(
+        st, "file_uploader",
+        lambda *args, **kwargs: chosen if kwargs.get("key") == "google_credentials_file" else None,
+    )
+    authorize_tasks = Mock(return_value=tasks)
+    authorize_calendar = Mock(return_value=calendar)
+    authorize_drive = Mock(return_value=object())
+    refresh = Mock(return_value=(None, {"modifiedTime": "2027-01-01T00:00:00Z"}, True))
+    monkeypatch.setattr("cycle_training_planner.dashboard.tasks_service", authorize_tasks)
+    monkeypatch.setattr("cycle_training_planner.dashboard.calendar_service", authorize_calendar)
+    monkeypatch.setattr("cycle_training_planner.dashboard.drive_service", authorize_drive)
+    monkeypatch.setattr("cycle_training_planner.dashboard.refresh_sessions_backup", refresh)
+    monkeypatch.setattr("cycle_training_planner.drive.tasks_service", authorize_tasks)
+    monkeypatch.setattr("cycle_training_planner.drive.drive_service", authorize_drive)
+    monkeypatch.setattr("cycle_training_planner.drive.refresh_routes_backup", refresh)
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30).run()
+    assert not app.exception
+    assert any("Daily ride review" in item.value for item in app.header)
+    assert any("100.0" in item.value for item in app.subheader)
+    next(item for item in app.multiselect if item.label == "Ride categories").set_value([]).run()
+    assert any("No rides match the selected period" in item.value for item in app.info)
+    next(button for button in app.button if button.label == "Sync targets and complete met tasks").click().run()
+    assert any(item["status"] == "completed" for item in tasks.items.values())
+    assert any("completed" in item.value for item in app.success)
+    next(button for button in app.button if button.label == "Sync new rides to Google Calendar").click().run()
+    assert not app.exception
+    assert calendar.insert_count == 1
+    assert "Week 1 total" in calendar.items["ctpride1"]["description"]
+    next(button for button in app.button if button.label == "Refresh sessions for daily review").click().run()
+    next(button for button in app.button if button.label == "Refresh routes from Google Drive").click().run()
+    next(button for button in app.button if button.label == "Sync active plan to Google Tasks").click().run()
+    assert not app.exception
+    for service in (authorize_drive, authorize_tasks, authorize_calendar):
+        assert service.call_args_list
+        assert all(call.args[0] == chosen.getvalue() for call in service.call_args_list)

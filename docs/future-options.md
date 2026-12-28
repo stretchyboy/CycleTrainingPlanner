@@ -53,8 +53,7 @@ For a single-user application, the most practical starting architecture is:
 - Original session and route database copies retained outside the repository
 - Optional GPX files retained for supplied or newly recorded activities
 - Charting with Plotly or Matplotlib
-- Google Tasks for plan targets and, in future, Google Calendar for completed
-  rides
+- Google Tasks for plan targets and Google Calendar for completed rides
 
 This can run locally, uses data already backed up to Google Drive, and does
 not require another ride account or sync service.
@@ -85,13 +84,13 @@ week across two rides. `taperPercentage` remains defined but unused.
 The app can manually sync active-plan weekly, long-ride, second-ride and
 commute targets to the existing `Cycle Training` Google Tasks list. Repeated
 syncs preserve completion, detect edits and report stale targets without
-deleting them. Ride analysis, automatic completion and Calendar events are
-not yet implemented.
+deleting them. The daily workflow below adds ride-based completion and
+completed-ride Calendar events.
 
-### Phase 2: Daily dashboard and ride sync (next)
+### Phase 2: Daily dashboard and ride sync (implemented)
 
-Make the main screen a daily dashboard using the latest available BikeComputer
-**sessions** backup. Keep plan creation and editing accessible but secondary:
+The main screen is a daily dashboard using the BikeComputer **sessions**
+backup. Plan creation and editing remain available on a separate tab:
 
 - Show the backup's timestamp or freshness information and allow a refresh.
 - Match rides to plan weeks by date and show planned versus actual weekly
@@ -101,9 +100,8 @@ Make the main screen a daily dashboard using the latest available BikeComputer
 - Distinguish no rides from missing, stale or failed imports; do not imply
   that an unavailable metric is zero.
 
-Dashboard calculations should use saved plan dates and consistent units and
-time zones. Compare rides with the active plan by default, without changing
-the plan automatically.
+Dashboard calculations use saved plan dates, local ride dates and consistent
+units. They compare rides with the active plan without changing it.
 
 #### Ride matching and task completion
 
@@ -120,32 +118,64 @@ Match rides to their plan week using their BikeComputer category:
 A long ride can count on any day of its plan week, Monday through Sunday.
 The dates on Google Tasks are reminders, not restrictions on the day of a
 ride. Each ride counts once towards the weekly total, even if it also
-contributes to a specific target. Complete the app-managed tasks as their
-targets are met; surface missing data and uncertain or overlapping recordings
-instead of silently double-counting them. Define completion details that are
-not yet settled, including how to handle incomplete ascent or commute data,
-before automating them.
+contributes to a specific target. Long-ride and second-ride tasks require one
+matching ride to reach the distance target; ascent is shown but not required.
+The commute task requires the planned distance and both normal and long
+commute counts. Explicit daily sync completes met tasks while preserving
+manual completions; missing or overlapping recordings block completion for
+affected weeks.
 
 #### Completed-ride Calendar events
 
-Create a past Calendar event for a newly detected ride with its actual
-distance, ascent where available, and contribution to relevant targets.
+The explicit Calendar sync creates a past event for a newly detected ride with
+its actual distance, ascent where available, and contribution to relevant targets.
 Once a ride event exists, **do not update it again**; later task progress is
 handled in Google Tasks, not by editing older ride events. Calendar events do
 not have task-style checkboxes.
 
-Keep a private mapping to avoid duplicates on repeated refreshes, and verify
-ride identity across backups. Do not silently recreate deleted events or
-overwrite manual changes. Choose an initial sync cutoff or explicitly opt in
-to historical backfill so the first refresh does not unexpectedly publish
-the entire ride history. Show sync failures and incomplete imports.
+Private mappings and event identity checks prevent duplicate creation on
+repeated syncs. Deleted events are not silently recreated and manual changes
+are not overwritten. The initial cutoff defaults to today and is remembered;
+an earlier date can be selected to backfill. Sync failures and incomplete
+imports are reported.
 
-### Phase 3: Route prediction and guide
+### Phase 3: Ride reporting and visualisation
+
+The daily dashboard now provides period, category and bike filters; weekly
+distance and ascent charts; a four-week average over complete weeks; elapsed
+speed trends; and a ride table with bike weights. Missing or overlapping data
+is flagged, and recorded bike weights are not assumed to be historical.
+
+Consider additional metrics as the available data supports them:
+
+- Moving time
+- Maximum speed
+- Average climbing speed
+- Heart rate, if present
+- Power, if present
+- Rider weight, if entered
+- Resting pulse or perceived effort, if entered manually
+
+The contents of the session backup and any GPX files should determine what
+metrics are available. The app should not invent data that is absent.
+
+### Phase 4: Route prediction and guide
 
 Default to the active plan's route, with the option to choose another. Use
 relevant past rides to estimate progress and arrival times, showing uncertainty
 and allowing for planned stops, including lunch. Produce a simple guide such
 as `08:00 start - 150 km remaining` and `10:00 climb summit - 40 km ridden`.
+
+Include the bike and its weight, and ask for the rider's weight in kilograms,
+as inputs to ride analysis and predictions. Allow the user to correct these
+inputs and make missing or uncertain values clear rather than assuming
+precision. Rider weight should be entered for the analysis or stored privately
+with consent, not added to Git-trackable plan files or synced to Google.
+
+Add a bike selection to saved plans, defaulting new plans to Cannondale when it
+can be uniquely identified. Preserve an existing selection; if the default
+bike is missing or ambiguous, ask the user to choose instead. Use the plan's
+selected bike by default for its route predictions.
 
 The current importer and saved plan retain route summaries, not the route
 geometry needed for this guide. Preserve or recover route points and verify
@@ -158,7 +188,7 @@ route-feature JSON format and e-ink display, while
 contains exploratory climb analysis, not a finished prediction model. Assess
 reuse and validation before relying on either.
 
-### Phase 4: Adaptive planning (later)
+### Phase 5: Adaptive planning (later)
 
 Let the planner revise a plan from actual activity:
 
@@ -182,24 +212,6 @@ Suggested adjustment policy:
 The first adaptive implementation should use simple rules and user-visible
 explanations. It should not claim to predict injury risk or optimal training
 from basic mileage alone.
-
-### Phase 5: Additional historical tracking
-
-Add optional metrics:
-
-- Weekly and rolling mileage
-- Elevation gain
-- Moving time
-- Average and maximum speed
-- Average climbing speed
-- Ride duration
-- Heart rate, if present in GPX extensions
-- Power, if present in supported future file formats
-- Weight
-- Resting pulse or perceived effort, if entered manually
-
-The contents of the session backup and any GPX files should determine what
-metrics are available. The app should not invent data that is absent.
 
 ### Phase 6: Optional integrations
 
@@ -367,6 +379,12 @@ Use these databases read-only:
 - Preserve source database and file hashes so repeated imports can be detected.
 - Prefer GPX when both sources describe the same ride or route but differ.
 
+The session database links `sessions.used_bike` to `bikes._id`; bike records
+include a name and a weight in kilograms. These are useful for comparing
+past rides, but the weight belongs to the current bike record rather than a
+per-ride snapshot and the source data may be inaccurate. Do not treat it as
+the exact bike or loaded weight on every historical ride.
+
 Database syncing is not guaranteed to be immediate or complete. The
 application should expose manual GPX upload and a watched-folder option for
 new ride data.
@@ -391,13 +409,11 @@ small set of ride and sample fields:
 
 ## Google Calendar options
 
-The current app can manually sync active-plan weekly, ride, and commute targets
-to the existing `Cycle Training` Google Tasks list. They are scheduled on the
-last day of their current reminder window, with that window in their notes.
-Commute tasks include normal and long commute counts and distances. The future
-ride-matching rules above use the plan week, not the reminder window; the task
-notes will need to make that distinction clear. Completion and ride analysis
-are not yet automated; Calendar events described below are future work.
+The app can manually sync active-plan weekly, ride, and commute targets to the
+existing `Cycle Training` Google Tasks list. They are scheduled on the last
+day of their reminder window. Notes distinguish that window from the full
+ride-matching week and include normal and long commute counts and distances.
+The daily sync can complete met tasks and create Calendar events for rides.
 
 ### `.ics` import or subscription
 
@@ -474,6 +490,7 @@ Plan
   name
   event date
   target distance
+  selected bike
   status (draft or active; at most one active plan)
   created from revision
 
@@ -506,6 +523,7 @@ Ride
   duration
   distance
   ascent
+  recorded bike reference
   average speed
   moving time
 
@@ -563,7 +581,7 @@ The application should distinguish its own data from third-party exports:
 - BikeComputer GPX remains an optional source for an activity or route.
 - Komoot, Rennrad-News, and MTB-News imports are optional mirrors.
 - Google Drive is only a backup or file source.
-- Google Calendar will receive completed-ride details only when its sync is
+- Google Calendar receives completed-ride details only when its sync is
   enabled; Google Tasks receives generated plan targets.
 
 ## Comparison of approaches
@@ -586,11 +604,14 @@ The application should distinguish its own data from third-party exports:
 - [x] Build the dated Streamlit plan builder and save drafts and an active plan.
 - [x] Manually sync active-plan weekly, long-ride, second-ride and commute
   targets to Google Tasks.
-- [ ] Make recent rides and planned-versus-actual progress the main screen.
-- [ ] Match rides by week and category; complete tasks when targets are met.
-- [ ] Create one Calendar event per new ride without updating existing events.
+- [x] Make recent rides and planned-versus-actual progress the main screen.
+- [x] Match rides by week and category; complete met tasks on explicit sync.
+- [x] Create one Calendar event per new ride without updating existing events.
+- [x] Add ride reporting and visualisation before building predictions.
+- [ ] Add further reliable ride metrics as supported by the source data.
+- [ ] Save a bike selection on plans, defaulting new plans to Cannondale, and
+  use bike and rider weight as optional analysis and prediction inputs.
 - [ ] Retain route geometry and add route prediction, stop planning and a guide.
-- [ ] Add further reliable analytics and an explicit plan revision workflow
-  as needed.
+- [ ] Add an explicit plan revision workflow as needed.
 - [ ] Consider activity GPX import, hosting, an API or PostgreSQL only if
   needed after the single-user workflow is proven.

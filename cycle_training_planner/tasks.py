@@ -1,10 +1,10 @@
 import json
-import os
-import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 
 from googleapiclient.errors import HttpError
+
+from .sync_state import save_private_json
 
 
 TASK_LIST_NAME = "Cycle Training"
@@ -27,6 +27,7 @@ def planned_tasks(plan_id, plan_name, weeks):
             notes = [
                 f"Plan: {plan_name}",
                 f"Window: {first.isoformat()} to {last.isoformat()}",
+                f"Ride matching week: {start.isoformat()} to {end.isoformat()} (window is a reminder)",
                 f"Distance target: {distance:g} km",
             ]
             if kind == "long" and week["long_ride_ascent_m"] is not None:
@@ -69,18 +70,6 @@ def _load_state(path):
     if not isinstance(state, dict) or state.get("version") != 1 or not isinstance(state.get("lists"), dict):
         raise ValueError("Google Tasks sync state is invalid; restore it before syncing.")
     return state
-
-
-def _save_state(path, state):
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, temporary = tempfile.mkstemp(prefix=".tasks-sync-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as output:
-            json.dump(state, output)
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
 
 
 def _fields(task):
@@ -162,6 +151,53 @@ def sync_tasks(service, data_dir, targets):
             task, was_updated = _update_task(service, list_id, task, body)
             updated += int(was_updated)
         entries[key] = {"id": task["id"], "fields": _fields(body)}
-        _save_state(state_path, state)
+        save_private_json(state_path, state)
     stale = sum(1 for key in entries if key not in targets)
     return created, updated, stale
+
+
+def complete_tasks(service, data_dir, targets, completed_keys):
+    unknown = completed_keys - targets.keys()
+    if unknown:
+        raise ValueError("Completed targets do not belong to the active plan.")
+    lists = list(_pages(lambda token: service.tasklists().list(maxResults=100, pageToken=token)))
+    matches = [item for item in lists if item.get("title") == TASK_LIST_NAME]
+    if len(matches) != 1:
+        raise ValueError(f"Expected exactly one Google Tasks list named '{TASK_LIST_NAME}'; found {len(matches)}.")
+    list_id = matches[0]["id"]
+    state = _load_state(Path(data_dir) / "tasks-sync.json")
+    entries = state["lists"].get(list_id, {})
+    for key in completed_keys:
+        if key not in entries:
+            raise ValueError("Sync active-plan targets to Google Tasks before completing them.")
+
+    completed = 0
+    for key in sorted(completed_keys):
+        body = targets[key]
+        entry = entries[key]
+        if entry["fields"] != _fields(body):
+            raise ValueError(f"Task {body['title']} is out of date; sync the active plan before completing it.")
+        for attempt in range(2):
+            task = service.tasks().get(tasklist=list_id, task=entry["id"]).execute()
+            if task.get("deleted"):
+                raise ValueError(f"Task {body['title']} was deleted; restore it before completing it.")
+            if _fields(task) != entry["fields"]:
+                raise ValueError(f"Task {body['title']} was edited in Google Tasks; resolve the conflict before completing it.")
+            if task.get("status") == "completed":
+                break
+            if not task.get("etag"):
+                raise ValueError(f"Google Tasks did not return a version for {body['title']}; cannot safely complete it.")
+            request = service.tasks().patch(
+                tasklist=list_id, task=entry["id"], body={"status": "completed"},
+            )
+            request.headers["If-Match"] = task["etag"]
+            try:
+                request.execute()
+                completed += 1
+                break
+            except HttpError as exc:
+                if exc.resp.status != 412:
+                    raise
+                if attempt == 1:
+                    raise ValueError(f"Task {body['title']} changed while completing it; try again.") from exc
+    return completed

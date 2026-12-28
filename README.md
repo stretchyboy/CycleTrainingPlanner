@@ -18,13 +18,13 @@ The planner calculates:
 The core implementation is in
 [`cycle_training_planner/cycle_training_planner.py`](cycle_training_planner/cycle_training_planner.py).
 
-## Streamlit plan builder
+## Streamlit app
 
-The Streamlit app uses the existing planner to create a plan for a route and
-event date. Choose a route or a recorded session from the BikeComputer backups
-in Google Drive, or upload a GPX route. The app supports multiple drafts and
-one active plan. Google Tasks sync is available; Calendar event sync and the
-ride progress dashboard are not implemented yet.
+The app opens on **Daily review**, with recent rides, elapsed average speed,
+ascent and planned-versus-actual weekly progress. The **Training plan** tab
+creates a plan for an event route or date. Choose a route or recorded session
+from the BikeComputer backups in Google Drive, or upload a GPX route. The app
+supports multiple drafts and one active plan.
 
 With Python 3.10 or later:
 
@@ -36,11 +36,11 @@ python -m streamlit run streamlit_app.py
 For Google Drive access, enable the Drive API in a Google Cloud project and
 create a Desktop app OAuth client. Configure the consent screen and add your
 account as a test user if required. Keep its credentials JSON outside the
-repository. In the app, choose the JSON file and select **Refresh routes from
-Google Drive**. The first refresh opens a browser for read-only Drive consent.
-The selected credentials are held in memory; the app does not save the JSON.
-You do not need to choose the file again while a valid authorization token is
-available.
+repository. In the app's sidebar, open **Google connection** and choose the
+JSON file once for Drive, Tasks and Calendar. Each service may request separate
+authorization. The selected JSON is held in memory for the session, not saved
+by the app; an existing valid token does not require the file to be selected.
+Select **Refresh routes from Google Drive** to authorize read-only Drive access.
 The app searches for `backup_routes.db`, checks the latest matching file and
 caches a verified copy. Refresh again to check for newer data. Use **Search
 routes** to filter the route list by name, then select a matching route.
@@ -64,12 +64,60 @@ and the authorization token are stored under
 `$XDG_DATA_HOME/cycle-training-planner/`, or
 `~/.local/share/cycle-training-planner/` when `XDG_DATA_HOME` is unset.
 
+### Daily review and sync
+
+Refresh the sessions backup from the daily screen. The backup timestamp shows
+how current the displayed rides are. Each ride belongs to its local plan
+week, Monday through Sunday; task dates and their original windows are
+reminders, not ride-matching restrictions.
+
+**Ride reporting** filters the cached rides by period, category and bike. It
+shows weekly distance and ascent, a four-week average over complete weeks,
+elapsed speed by ride, and a table with duration and the bike's recorded
+weight. Aggregate elapsed speed is total distance divided by elapsed time for
+rides with both values; it includes stops. Current bike weights come from the
+backup's bike records and are not historical or loaded-weight snapshots.
+Missing values and overlapping recordings are reported rather than silently
+treated as complete data. A week without matching recordings does not prove
+there was no activity.
+
+- **Commuting** contributes to commute and weekly totals. A ride is a long
+  commute when its distance is strictly greater than 80% of the planned
+  long-commute distance; other commutes are normal.
+- **Long ride** and **Event** contribute to the long-ride and weekly targets.
+- **Training** contributes to the second-ride and weekly targets.
+- Other categories contribute to the weekly total only.
+
+A long-ride or second-ride task is met when a single matching ride reaches its
+distance target. Ascent is shown but is not required for completion. The
+commute task requires its total distance and both planned normal and long
+commute counts. A ride counts once towards the weekly total. Missing dates,
+distances or durations and overlapping recordings are reported; affected weeks
+are not automatically completed. Correct the source backup and refresh it
+before syncing those weeks.
+
+**Sync targets and complete met tasks** explicitly syncs the active plan to
+Google Tasks and completes met targets. It preserves manually completed tasks
+and does not automatically reopen them if the backup or plan changes. Check
+the backup timestamp and any warnings before syncing.
+
+To create past ride events, enable the Google Calendar API in the same Google
+Cloud project and use **Sync completed rides to Google Calendar**. Authorize
+Calendar separately, select the calendar ID (`primary` is the default), and
+choose the first ride date to include. It defaults to today on the first sync
+and is remembered for that calendar; select an earlier date to backfill.
+Sync is explicit. Events are private and marked free, and include recorded
+ride details and the target contributions known when created. Existing events
+are never changed. Missing or conflicting mapped events are reported rather
+than silently recreated. Local Calendar mappings and its separate token are
+stored in the private data directory; keep the mappings when moving the app.
+
 ### Google Tasks targets
 
 Enable the Google Tasks API in the same Google Cloud project and create a
 Google Tasks list named `Cycle Training`. After saving an active plan, open
-**Sync active plan to Google Tasks**, select the Desktop OAuth credentials
-JSON, and sync. The first sync requests separate permission to manage Tasks.
+**Sync active plan to Google Tasks** and sync. The first sync requests separate
+permission to manage Tasks, using the same JSON selected in **Google connection**.
 Weekly totals, long rides, second rides, and commutes appear on the final day
 of their window; notes include the full window, any long-ride ascent target,
 and the counts and distances of normal and long commutes.
@@ -79,8 +127,8 @@ app-managed tasks while preserving completion status. Tasks edited in Google
 or deleted since sync are reported as conflicts rather than overwritten.
 Targets no longer in the active plan are reported but not deleted; review
 them manually. Local sync mappings and the separate Tasks token are stored
-privately in the data directory. Keep both when moving the app. Actual-ride
-analysis, automatic completion and Calendar events are future work.
+privately in the data directory. Keep both when moving the app. The separate
+daily sync can also complete tasks based on recorded rides as described above.
 
 Saved plans are YAML configuration files under `plans/`. `plans/default.yaml`
 points to the active plan; the remaining plan files are drafts. Saving a
