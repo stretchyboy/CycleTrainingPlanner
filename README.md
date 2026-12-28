@@ -21,11 +21,14 @@ The core implementation is in
 
 ## Streamlit app
 
-The app opens on **Daily review**, with recent rides, elapsed average speed,
-ascent and planned-versus-actual weekly progress. The **Training plan** tab
-creates a plan for an event route or date. Choose a route or recorded session
-from the BikeComputer backups in Google Drive, or upload a GPX route. The app
-supports multiple drafts and one active plan.
+The app separates work into **Recent rides**, **Recent climbs**, **Suggest a
+ride**, **Target event**, and **Training plan** tabs. Ride refresh, review,
+Calendar sync and completion of met Google Tasks stay with Recent rides;
+active-plan task sync stays with Training plan. Create a plan for an event
+route or date in Training plan. Choose a route or recorded session from the
+BikeComputer backups in Google Drive, or upload a GPX route. The app supports
+multiple drafts and one active plan. Target event estimates use the active
+saved plan.
 
 With Python 3.10 or later:
 
@@ -53,8 +56,8 @@ flagged but their distances are not deduplicated; ascent is incomplete if any
 selected session lacks it. The saved plan retains the selected session
 details. This uses session summaries, not GPS tracks.
 
-After choosing an event route, the planner shows an estimated elapsed finish
-time. It uses the lower-quartile speed from gradient sections in the last
+The **Target event** tab shows an estimated elapsed finish time for the active
+saved plan's route. It uses the lower-quartile speed from gradient sections in the last
 90 days. It first prioritizes rides within 5% of the route distance and within
 the larger of 50 m or 10% of its ascent; if none match, it compares rides with
 at least the route's total ascent per kilometre. With no recent gradient
@@ -84,12 +87,14 @@ and the authorization token are stored under
 `$XDG_DATA_HOME/cycle-training-planner/`, or
 `~/.local/share/cycle-training-planner/` when `XDG_DATA_HOME` is unset.
 
-### Daily review and sync
+### Recent rides and sync
 
-Refresh the sessions backup from the daily screen. The backup timestamp shows
-how current the displayed rides are. Each ride belongs to its local plan
+Refresh the sessions backup from Recent rides. The backup timestamp shows how
+current the displayed rides are. Each ride belongs to its local plan
 week, Monday through Sunday; task dates and their original windows are
 reminders, not ride-matching restrictions.
+
+### Suggest a ride
 
 **Suggest a route for the next target** finds a saved route that fits the next
 upcoming Long Ride or Second Ride distance and ascent. It maps frequent
@@ -103,6 +108,8 @@ without triggering a Drive refresh. Each suggestion also shows the current
 finish-time model's moving-time, break allowance and elapsed-time estimates,
 with confidence and speed basis. A suggested session is excluded from the
 data used to predict its own time.
+
+### Ride reporting
 
 **Ride reporting** filters the cached rides by period, category and bike. It
 shows weekly distance and ascent, a four-week average over complete weeks,
@@ -118,6 +125,8 @@ durations.
 Missing values and overlapping recordings are reported rather than silently
 treated as complete data. A week without matching recordings does not prove
 there was no activity.
+
+### Recent climbs
 
 Select **Show climbing comparison** to compare typical speed at different
 gradients over selected 28-, 84- or 365-day periods. Choose consecutive

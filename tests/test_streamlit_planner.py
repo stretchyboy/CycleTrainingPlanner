@@ -1278,7 +1278,7 @@ def test_daily_dashboard_syncs_ride_and_met_targets(tmp_path, monkeypatch, setti
     monkeypatch.setattr("cycle_training_planner.drive.refresh_routes_backup", refresh)
     app = AppTest.from_file(str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30).run()
     assert not app.exception
-    assert any("Daily ride review" in item.value for item in app.header)
+    assert any("Recent rides" in item.value for item in app.header)
     assert any("100.0" in item.value for item in app.subheader)
     next(item for item in app.multiselect if item.label == "Ride categories").set_value([]).run()
     assert any("No rides match the selected period" in item.value for item in app.info)
@@ -1289,7 +1289,7 @@ def test_daily_dashboard_syncs_ride_and_met_targets(tmp_path, monkeypatch, setti
     assert not app.exception
     assert calendar.insert_count == 1
     assert "Week 1 total" in calendar.items["ctpride1"]["description"]
-    next(button for button in app.button if button.label == "Refresh sessions for daily review").click().run()
+    next(button for button in app.button if button.label == "Refresh sessions").click().run()
     next(button for button in app.button if button.label == "Refresh routes from Google Drive").click().run()
     next(button for button in app.button if button.label == "Sync active plan to Google Tasks").click().run()
     assert not app.exception

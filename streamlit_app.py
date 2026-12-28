@@ -13,7 +13,10 @@ from google.auth.exceptions import GoogleAuthError
 from googleapiclient.errors import HttpError
 
 from cycle_training_planner import Plan
-from cycle_training_planner.dashboard import show_dashboard, show_event_prediction
+from cycle_training_planner.dashboard import (
+    show_dashboard, show_recent_climbs_page, show_route_suggestions_page,
+    show_target_event_page,
+)
 from cycle_training_planner.drive import drive_service, refresh_routes_backup, refresh_sessions_backup, tasks_service
 from cycle_training_planner.plan_builder import FRACTIONAL_SETTINGS, build_plan
 from cycle_training_planner.prediction import DEFAULT_LUNCH_STOP_MINUTES
@@ -74,7 +77,7 @@ def apply_recent_average(widget_key, message_key):
 
 st.set_page_config(page_title="Cycle Training Planner", layout="wide")
 st.title("Cycle Training Planner")
-st.caption("Review rides and progress, or create a plan for an event.")
+st.caption("Review rides, climbs, route ideas and event estimates, or create a training plan.")
 
 try:
     plans = list_plans(PLANS_DIR)
@@ -114,9 +117,17 @@ with st.sidebar:
     st.caption(f"Cached backups and authorization: {DATA_DIR}")
 
 credentials_json = credentials_file.getvalue() if credentials_file else None
-dashboard_tab, plan_tab = st.tabs(["Daily review", "Training plan"])
-with dashboard_tab:
+recent_rides_tab, recent_climbs_tab, suggest_ride_tab, target_event_tab, plan_tab = st.tabs(
+    ["Recent rides", "Recent climbs", "Suggest a ride", "Target event", "Training plan"]
+)
+with recent_rides_tab:
     show_dashboard(DATA_DIR, PLANS_DIR, plans, credentials_json)
+with recent_climbs_tab:
+    show_recent_climbs_page(DATA_DIR)
+with suggest_ride_tab:
+    show_route_suggestions_page(DATA_DIR, PLANS_DIR, plans)
+with target_event_tab:
+    show_target_event_page(DATA_DIR, PLANS_DIR, plans)
 
 with plan_tab:
     loaded = st.session_state.get("loaded_plan")
@@ -300,26 +311,10 @@ with plan_tab:
         else:
             ascent_label = "not available"
         st.write(f"**{route.name}** · {route.distance_km:.1f} km · ascent: {ascent_label}")
-        excluded_session_ids = {
-            int(session.source_id) for session in selected_sessions
-            if session.source_id is not None and session.source_id.isdigit()
-        }
-        if route.source == "BikeComputer sessions backup" and route.source_id and route.source_id.isdigit():
-            excluded_session_ids.add(int(route.source_id))
-        show_event_prediction(
-            route,
-            DATA_DIR / "backuped_sessions.db",
-            excluded_session_ids,
-            st.session_state.get(
-                f"lunchStopMinutes_{version}",
-                defaults.get("lunchStopMinutes", DEFAULT_LUNCH_STOP_MINUTES),
-            ),
-        )
-
     st.header("2. Plan settings")
     st.caption(
-        "Distances are in kilometres. The event is shown separately; the existing planner's "
-        "reduced-week calculations are retained."
+        "Distances are in kilometres. The target-event estimate is in the Target event tab; "
+        "the existing planner's reduced-week calculations are retained."
     )
     st.caption(
         "If the plan starts without commuting, the starting weekly distance is treated as "

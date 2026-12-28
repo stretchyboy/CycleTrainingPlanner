@@ -5,8 +5,10 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from cycle_training_planner import Plan
 from cycle_training_planner.prediction import predict_elapsed_time
 from cycle_training_planner.progress import Ride
+from cycle_training_planner.storage import save_plan
 
 
 def ride(source_id, category, days_ago, distance_km, ascent_m, elapsed_hours, today):
@@ -204,7 +206,9 @@ def test_prediction_needs_completed_speed_records():
     ) is None
 
 
-def test_plan_page_shows_an_elapsed_estimate_when_gradient_tracks_are_unavailable(tmp_path, monkeypatch):
+def test_target_event_tab_shows_an_elapsed_estimate_when_gradient_tracks_are_unavailable(
+    tmp_path, monkeypatch,
+):
     data = tmp_path / "data" / "cycle-training-planner"
     data.mkdir(parents=True)
     with sqlite3.connect(data / "backup_routes.db") as db:
@@ -225,6 +229,35 @@ def test_plan_page_shows_an_elapsed_estimate_when_gradient_tracks_are_unavailabl
                 (ride_id, f"Training ride {ride_id}", int(start.timestamp() * 1000),
                  elapsed_hours * 3_600_000),
             )
+    plan = Plan()
+    settings = {
+        key: getattr(plan, key)
+        for key in (
+            "currentWeeklyDistance", "currentLRDistance", "targetWeekPercentage",
+            "targetRidePercentage", "ascentPercentage", "secondRidePercentageOfL",
+            "minSecondRide", "restCycleWeeks", "restPercentage", "restWeeks", "taperWeeks",
+            "plateauWeeks", "week1Step", "stepAfterRest", "commutesPerWeek",
+            "commutesPerRestWeek", "currentStandardCommute", "longCommute",
+            "maxLongCommutes", "nonCommuteWeeks",
+        )
+    }
+    settings.update(
+        planName="Test event", start_date=today.isoformat(),
+        event_date=(today + timedelta(days=120)).isoformat(), restCycleWeeks=100,
+        taperWeeks=1, plateauWeeks=0, maxLongCommutes=0, lunchStopMinutes=30,
+    )
+    save_plan(
+        tmp_path / "plans",
+        settings["planName"],
+        {
+            "settings": settings,
+            "route": {
+                "name": "Audax route", "distance_km": 100.0, "ascent_m": 1000.0,
+                "source": "Google Drive routes backup", "source_id": "1",
+            },
+        },
+        active=True,
+    )
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("CYCLE_PLANNER_PLANS_DIR", str(tmp_path / "plans"))
 
@@ -246,4 +279,4 @@ def test_plan_page_shows_an_elapsed_estimate_when_gradient_tracks_are_unavailabl
     lunch_input.set_value(60)
     next(button for button in app.button if button.label == "Generate plan").click().run()
     assert not app.exception
-    assert any("60-minute lunch stop around 80 km" in item.value for item in app.caption)
+    assert any("30-minute lunch stop around 80 km" in item.value for item in app.caption)

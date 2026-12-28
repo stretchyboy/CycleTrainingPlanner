@@ -178,6 +178,12 @@ Only values within plausible ranges are shown. Moving time is deferred until
 the source's session and pause durations can be validated; power is deferred
 until the source distinguishes measured from estimated summaries.
 
+Add recurring-climb comparisons as a separate feature from gradient-band
+reporting: match GPS climb segments across rides, compare each ascent with
+previous efforts, and include individual repeats within Hill Repeat rides.
+Surface likely new climbs for review so the test climb from today's ride and
+other climbs can become a growing comparison history.
+
 Consider further metrics as the available data supports them:
 
 - Moving time
@@ -192,10 +198,10 @@ metrics are available. The app should not invent data that is absent.
 ### Phase 4: Route prediction and guide
 
 The planner now provides an initial elapsed finish-time estimate for the
-selected route. It uses recent gradient-section speeds where available, a
-prefers completed rides with similar distance and ascent when available, falls
-back to a conservative ascent-per-kilometre comparison otherwise, and uses a
-conservative speed fallback when gradient data is stale or unavailable. The
+selected route. It uses recent gradient-section speeds where available,
+prioritizes completed rides with similar distance and ascent, falls back to a
+conservative ascent-per-kilometre comparison otherwise, and uses a conservative
+speed fallback when gradient data is stale or unavailable. The
 planned stop allowance includes discrete five-minute stops at whole moving-hour
 points, skipping stops near a meal or finish, and meal stops around 80 km and
 160 km on rides of at least 100 km and 200 km respectively. The 80 km lunch
@@ -655,10 +661,15 @@ The application should distinguish its own data from third-party exports:
 - [x] Create one Calendar event per new ride without updating existing events.
 - [x] Add ride reporting and visualisation before building predictions.
 - [x] Add source-validated maximum speed and available heart-rate summaries to ride reporting.
-- [ ] Verify source semantics/provenance before adding moving-time or power summaries.
+- [x] Add initial route finish-time predictions with close ride matching and
+  configurable planned meal stops.
+- [ ] Match recurring climbs across GPS rides, compare repeated efforts, and
+  surface newly encountered climbs for review.
+- [ ] Retain route geometry and build a route-specific guide with climb and
+  stop locations, reusing the climb matching where useful.
 - [ ] Save a bike selection on plans, defaulting new plans to Cannondale, and
   use bike and rider weight as optional analysis and prediction inputs.
-- [ ] Retain route geometry and add route prediction, stop planning and a guide.
+- [ ] Verify source semantics/provenance before adding moving-time or power summaries.
 - [ ] Add an explicit plan revision workflow as needed.
 - [ ] Consider activity GPX import, hosting, an API or PostgreSQL only if
   needed after the single-user workflow is proven.
