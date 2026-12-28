@@ -678,7 +678,7 @@ def _show_climb_progress(rows, similar_rows):
     st.altair_chart(
         points + trend_line,
         alt=(
-            f"Climb {measure} by date; latest {standing['latest']:.{digits}f}, "
+            f"{measure} on this climb by date; latest {standing['latest']:.{digits}f}, "
             f"ranking {standing['rank']} of {len(values)}"
         ),
     )
