@@ -46,7 +46,10 @@ from .route_profile import (
     route_points, speed_for_gradient, total_ascent,
 )
 from .routes import Route, routes_from_backup, sessions_from_backup, waypoints_from_backup
-from .saved_climbs import load_saved_climbs, remove_climb, save_climb
+from .saved_climbs import (
+    load_saved_climbs, named_route_climbs, remove_climb, rename_climb, save_climb,
+    suggest_climb_name,
+)
 from .storage import load_plan
 from .tasks import complete_tasks, planned_tasks, sync_tasks
 
@@ -481,7 +484,70 @@ def cached_route_profile(points, terrain_dir, terrain_version):
     return build_profile(points, terrain_dir)
 
 
-def _show_route_profile(data_dir, route, excluded_session_ids):
+def _show_climb_name_suggestion(reference, name_key, button_key):
+    st.caption(
+        "Suggest climb name sends this climb's summit coordinates to the public Overpass API. "
+        "Suggestions are approximate; check the name before saving. "
+        "Map data © OpenStreetMap contributors."
+    )
+    if st.button("Suggest climb name", key=button_key):
+        try:
+            suggestion = suggest_climb_name(reference)
+        except (OSError, ValueError) as exc:
+            st.error(f"Could not suggest a climb name: {exc}")
+        else:
+            if suggestion:
+                st.session_state[name_key] = suggestion
+            else:
+                st.info("No named feature was found near this summit; enter a name instead.")
+
+
+def _show_route_climb_names(data_dir, route, climbs, context):
+    if not climbs:
+        return climbs
+    saved_path = data_dir / "saved-climbs.yaml"
+    try:
+        saved = load_saved_climbs(saved_path)
+    except (OSError, ValueError) as exc:
+        st.error(f"Could not load saved climbs: {exc}")
+        return climbs
+    climbs = named_route_climbs(climbs, saved)
+    st.markdown("#### Name a route climb")
+    chosen = st.selectbox(
+        "Route climb", range(len(climbs)),
+        format_func=lambda i: (
+            f"{climbs[i].get('name', f'Climb {i + 1}')} — "
+            f"km {climbs[i]['km']:.1f}, {climbs[i]['gain_m']:.0f} m ascent"
+        ),
+        key=f"route_climb_{context}_{route.source_id}",
+    )
+    climb = climbs[chosen]
+    reference = climb.get("reference")
+    if not reference:
+        st.info("This climb has no GPS line available for naming.")
+        return climbs
+    if climb.get("name"):
+        st.caption("Already saved in Compare climbs. Rename it there.")
+        return climbs
+    first, last = reference.points[0], reference.points[-1]
+    identity = f"{first.latitude}_{first.longitude}_{last.latitude}_{last.longitude}"
+    name_key = f"route_climb_name_{context}_{route.source_id}_{identity}"
+    _show_climb_name_suggestion(
+        reference, name_key, f"route_climb_suggest_{context}_{route.source_id}_{chosen}",
+    )
+    name = st.text_input("Name this climb", key=name_key)
+    if st.button("Save climb", key=f"route_climb_save_{context}_{route.source_id}_{chosen}"):
+        try:
+            saved_name = save_climb(saved_path, name, reference)
+        except (OSError, ValueError) as exc:
+            st.error(f"Could not save this climb: {exc}")
+        else:
+            st.success(f"Saved {saved_name!r} in Compare climbs.")
+            climbs[chosen]["name"] = saved_name
+    return climbs
+
+
+def _show_route_profile(data_dir, route, excluded_session_ids, context="active"):
     """Show the planned route's hills; return its climbs and hill-by-hill pace."""
     routes_backup = data_dir / "backup_routes.db"
     sessions_backup = data_dir / "backuped_sessions.db"
@@ -570,7 +636,17 @@ def _show_route_profile(data_dir, route, excluded_session_ids):
             },
             alt="Climbs on the route with where they start, length, height gained and gradient.",
         )
+        climbs = _show_route_climb_names(data_dir, route, climbs, context)
     return climbs, speed
+
+
+def _route_recorded_features(data_dir, sessions):
+    backup = data_dir / "backuped_sessions.db"
+    stat = backup.stat()
+    ids = tuple(sorted(int(item["source_id"]) for item in sessions))
+    tracks = cached_recorded_tracks(str(backup), (stat.st_ino, stat.st_size, stat.st_mtime_ns), ids)
+    recorded, climbs = event_features(tracks, sessions)
+    return recorded, climbs, sum(session_id not in tracks for session_id in ids)
 
 
 def _show_route_card(data_dir, plan_id, payload, route, prediction, route_climbs=()):
@@ -583,20 +659,14 @@ def _show_route_card(data_dir, plan_id, payload, route, prediction, route_climbs
         "hour, so the finish can differ from the estimate above. Climb durations estimate "
         "moving time, using gradient-speed data when available, otherwise the route's average pace."
     )
-    backup = data_dir / "backuped_sessions.db"
     settings_path = data_dir / f"route-card-{Path(plan_id).stem}.yaml"
     sessions = payload["route"].get("sessions", [])
     try:
         recorded, climbs, missing = [], list(route_climbs), 0
         if sessions:
-            stat = backup.stat()
-            ids = tuple(sorted(int(item["source_id"]) for item in sessions))
             with st.spinner("Reading stops and climbs from the recorded rides..."):
-                tracks = cached_recorded_tracks(
-                    str(backup), (stat.st_ino, stat.st_size, stat.st_mtime_ns), ids,
-                )
-                recorded, climbs = event_features(tracks, sessions)
-            missing = sum(session_id not in tracks for session_id in ids)
+                recorded, climbs, missing = _route_recorded_features(data_dir, sessions)
+            climbs = _show_route_climb_names(data_dir, route, climbs, "active_sessions")
         saved = load_card_settings(settings_path, route.distance_km)
     except (OSError, ValueError, sqlite3.Error) as exc:
         st.error(f"Could not prepare the route card: {exc}")
@@ -1116,28 +1186,35 @@ def _show_saved_climbs(saved, saved_path, by_id, backup, backup_version):
     if not saved:
         st.info("No climbs saved yet. Choose A ride, pick a detected climb and name it.")
         return
-    overview = []
-    with st.spinner("Checking your saved climbs..."):
-        for name, climb in saved.items():
-            attempts = sorted(
-                cached_climb_matches(str(backup), backup_version, tuple(sorted(by_id)), climb),
-                key=lambda item: item.points[0].time_ms,
-            )
-            rows = [_climb_result_row(attempt, by_id) for attempt in attempts]
-            standing = latest_standing([row["Speed (km/h)"] for row in rows])
-            typical = standing["earlier_typical"] if standing else None
-            overview.append({
+    st.dataframe(
+        [
+            {
                 "Climb": name,
                 "Distance (km)": round(climb.distance_m / 1000, 2),
                 "Ascent (m)": round(climb.gain_m),
-                "Attempts": len(rows),
-                "Last ridden": rows[-1]["Date and time"][:10] if rows else None,
-                "Latest (km/h)": standing["latest"] if standing else None,
-                "Typical before (km/h)": None if typical is None else round(typical, 1),
-                "Best (km/h)": rows[standing["best_index"]]["Speed (km/h)"] if standing else None,
-            })
-    st.dataframe(overview, hide_index=True, alt="Latest, typical and best speed on each saved climb.")
-    name = st.selectbox("Saved climb", list(saved), key="saved_climb_name")
+            }
+            for name, climb in saved.items()
+        ],
+        hide_index=True, alt="Saved climbs with their distance and ascent.",
+    )
+    pending_name = st.session_state.pop("renamed_saved_climb", None)
+    if pending_name in saved:
+        st.session_state["saved_climb_name"] = pending_name
+    name = st.selectbox("Saved climb", list(saved), index=None, key="saved_climb_name")
+    if name is None:
+        st.info("Choose a saved climb to search its ride history.")
+        return
+    with st.form("rename_saved_climb_form", border=False):
+        renamed = st.text_input("Rename this climb", value=name, key=f"rename_climb_{name}")
+        rename_requested = st.form_submit_button("Rename climb")
+    if rename_requested:
+        try:
+            rename_climb(saved_path, name, renamed)
+        except (OSError, ValueError) as exc:
+            st.error(f"Could not rename this climb: {exc}")
+        else:
+            st.session_state["renamed_saved_climb"] = renamed.strip()
+            st.rerun()
     source_id = saved[name].session_id
     ride_tracks = cached_recorded_tracks(
         str(backup), backup_version, (source_id,) if source_id in by_id else (),
@@ -1176,13 +1253,22 @@ def _show_climb_in_ride(saved_path, by_id, backup, backup_version):
             f"{climbs[index].distance_m / 1000:.2f} km, "
             f"{climbs[index].gain_m:.0f} m ascent"
         ),
+        index=None,
         key=f"repeat_climb_candidate_{chosen_id}",
     )
+    if chosen is None:
+        st.info("Choose a detected climb to see it and find comparisons.")
+        return
     reference = climbs[chosen]
     _show_climb_map(reference, tracks[chosen_id])
+    name_key = (
+        f"new_climb_name_{chosen_id}_"
+        f"{reference.points[0].time_ms}_{reference.points[-1].time_ms}"
+    )
+    _show_climb_name_suggestion(reference, name_key, f"suggest_{name_key}")
     with st.form("save_climb_form", clear_on_submit=True, border=False):
         name = st.text_input(
-            "Name this climb", placeholder="For example, the hill past the pub", key="new_climb_name",
+            "Name this climb", placeholder="For example, the hill past the pub", key=name_key,
         )
         submitted = st.form_submit_button("Save climb", icon=":material/bookmark_add:")
     if submitted:
@@ -1628,6 +1714,12 @@ def show_target_event_page(data_dir, plans_dir, plans):
         )
     if prediction is not None:
         _show_route_card(data_dir, active_id, payload, route, prediction, climbs)
+    elif route_data.get("sessions"):
+        try:
+            _, session_climbs, _ = _route_recorded_features(data_dir, route_data["sessions"])
+            _show_route_climb_names(data_dir, route, session_climbs, "active_sessions")
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            st.error(f"Could not load climbs from the selected rides: {exc}")
 
 
 def show_recent_climbs_page(data_dir):

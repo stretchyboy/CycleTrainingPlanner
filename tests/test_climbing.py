@@ -1,7 +1,9 @@
 import json
+import io
 import sqlite3
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from streamlit.testing.v1 import AppTest
@@ -10,9 +12,120 @@ from cycle_training_planner.climbing import (
     climb_sections, climbing_chart_rows, compare_climbing, comparison_periods, gradient_band,
 )
 from cycle_training_planner.recurring_climbs import (
-    detect_climbs, latest_standing, matching_efforts, recorded_tracks, rolling_medians,
+    Climb, TrackPoint, detect_climbs, latest_standing, matching_efforts, recorded_tracks, rolling_medians,
     similar_climbs,
 )
+from cycle_training_planner.saved_climbs import (
+    load_saved_climbs, named_route_climbs, rename_climb, save_climb, suggest_climb_name,
+)
+
+
+def route_reference():
+    return Climb(0, tuple(
+        TrackPoint(53_000_000 + i * 250, -1_000_000, 100 + i * 3, 0, i * 25)
+        for i in range(13)
+    ))
+
+
+def test_route_reference_is_saved_matched_and_renamed(tmp_path):
+    from cycle_training_planner.route_card import Timetable, badger_route_json, card_faces, card_html
+    from types import SimpleNamespace
+
+    path = tmp_path / "saved-climbs.yaml"
+    reference = route_reference()
+    save_climb(path, "First name", reference)
+    climbs = [{"km": 12, "reference": reference}]
+    assert named_route_climbs(climbs, load_saved_climbs(path))[0]["name"] == "First name"
+    rename_climb(path, "First name", "New name")
+    assert named_route_climbs(climbs, load_saved_climbs(path))[0]["name"] == "New name"
+    card_climbs = named_route_climbs([{
+        "km": 12, "length_km": 0.3, "gain_m": 36, "gradient": 12, "reference": reference,
+    }], load_saved_climbs(path))
+    timetable = Timetable(datetime(2027, 5, 1, 8), [], 60, 20, 0)
+    assert "New name" in card_html("Event", 60, card_faces(timetable, card_climbs))
+    exported = json.loads(badger_route_json(SimpleNamespace(name="Event", distance_km=60), timetable, card_climbs))
+    assert exported["routes"][0]["features"][1]["name"] == "New name"
+    save_climb(path, "Other", reference)
+    with pytest.raises(ValueError, match="already saved"):
+        rename_climb(path, "New name", "other")
+    reverse = Climb(0, tuple(reversed(reference.points)))
+    assert "name" not in named_route_climbs([{"reference": reverse}], load_saved_climbs(path))[0]
+
+
+def test_suggest_climb_name_prefers_nearby_peak_and_handles_no_result():
+    peak = {"tags": {"name": "Hill", "natural": "peak"}, "lat": 53.0031, "lon": -1}
+    road = {"tags": {"name": "Road", "highway": "residential"}, "center": {"lat": 53.003, "lon": -1}}
+    with patch("cycle_training_planner.saved_climbs.urllib.request.urlopen",
+               return_value=io.BytesIO(json.dumps({"elements": [road, peak]}).encode())) as request:
+        assert suggest_climb_name(route_reference()) == "Hill"
+        assert "53.003" in request.call_args.args[0].data.decode()
+    with patch("cycle_training_planner.saved_climbs.urllib.request.urlopen",
+               return_value=io.BytesIO(b'{"elements": []}')):
+        assert suggest_climb_name(route_reference()) is None
+
+
+def route_name_app(data_dir):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from cycle_training_planner.dashboard import _show_route_climb_names
+    from cycle_training_planner.recurring_climbs import Climb, TrackPoint
+
+    reference = Climb(0, tuple(
+        TrackPoint(53_000_000 + i * 250, -1_000_000, 100 + i * 3, 0, i * 25)
+        for i in range(13)
+    ))
+    _show_route_climb_names(
+        Path(data_dir), SimpleNamespace(source_id="123"),
+        [{"reference": reference, "km": 2.0, "gain_m": 36}], "test",
+    )
+
+
+def test_route_name_suggestion_requires_click_and_can_be_edited_and_saved(tmp_path):
+    with patch("cycle_training_planner.dashboard.suggest_climb_name", return_value="Suggested") as suggest:
+        app = AppTest.from_function(route_name_app, args=(str(tmp_path),), default_timeout=30).run()
+        assert not app.exception
+        suggest.assert_not_called()
+        next(button for button in app.button if button.label == "Suggest climb name").click().run()
+        assert not app.exception
+        assert app.text_input[0].value == "Suggested"
+        app.text_input[0].set_value("My climb")
+        next(button for button in app.button if button.label == "Save climb").click().run()
+        assert not app.exception
+        assert "My climb" in load_saved_climbs(tmp_path / "saved-climbs.yaml")
+        assert any("My climb" in message.value for message in app.success)
+
+
+def saved_route_climb_app(data_dir):
+    from pathlib import Path
+    from cycle_training_planner.dashboard import _show_saved_climbs
+    from cycle_training_planner.saved_climbs import load_saved_climbs
+
+    path = Path(data_dir) / "saved-climbs.yaml"
+    _show_saved_climbs(load_saved_climbs(path), path, {}, path, (0, 0, 0))
+
+
+def test_saved_route_climb_can_be_renamed_in_compare_climbs(tmp_path):
+    save_climb(tmp_path / "saved-climbs.yaml", "Old", route_reference())
+    with (
+        patch("cycle_training_planner.dashboard.cached_climb_matches", return_value=[]) as matches,
+        patch("cycle_training_planner.dashboard.cached_recorded_tracks", return_value={}) as tracks,
+        patch("cycle_training_planner.dashboard._show_climb_map"),
+        patch("cycle_training_planner.dashboard._climb_results", return_value=([], [])) as results,
+    ):
+        app = AppTest.from_function(saved_route_climb_app, args=(str(tmp_path),), default_timeout=30).run()
+        assert not app.exception
+        assert app.selectbox[0].value is None
+        matches.assert_not_called()
+        tracks.assert_not_called()
+        results.assert_not_called()
+        app.selectbox[0].select("Old").run()
+        assert not app.exception
+        results.assert_called_once()
+        app.text_input[0].set_value("Renamed")
+        next(button for button in app.button if button.label == "Rename climb").click().run()
+        assert not app.exception
+        assert list(load_saved_climbs(tmp_path / "saved-climbs.yaml")) == ["Renamed"]
+        assert app.selectbox[0].value == "Renamed"
 
 
 def create_tracks(path, rows):
@@ -266,13 +379,42 @@ def test_compare_climbs_shows_attempts_from_selected_ride_and_history(tmp_path, 
     create_tracks(path, rows)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("CYCLE_PLANNER_PLANS_DIR", str(tmp_path / "plans"))
+    suggestions = []
+    def suggest(reference):
+        suggestions.append(reference.session_id)
+        return "Suggested hill"
+
+    monkeypatch.setattr("cycle_training_planner.dashboard.suggest_climb_name", suggest)
     app = AppTest.from_file(
         str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30
     )
     app.session_state["planner_tabs"] = "Compare climbs"
     app.run()
     assert not app.exception
+    assert not app.get("deck_gl_json_chart")
+    assert app.selectbox[1].label == "Detected climb"
+    assert app.selectbox[1].value is None
+    app.selectbox[1].select(0).run()
+    assert not app.exception
     assert app.get("deck_gl_json_chart")
+    assert not suggestions
+    next(button for button in app.button if button.label == "Suggest climb name").click().run()
+    assert not app.exception
+    name_field = next(field for field in app.text_input if field.label == "Name this climb")
+    assert name_field.value == "Suggested hill"
+    assert len(suggestions) == 1
+    original_ride = app.selectbox(key="repeat_climb_ride").value
+    other_ride = next(ride_id for ride_id in (1, 2, 3) if ride_id != original_ride)
+    app.selectbox(key="repeat_climb_ride").select(other_ride).run()
+    assert not app.exception
+    assert not [field for field in app.text_input if field.label == "Name this climb"]
+    app.selectbox[1].select(0).run()
+    assert not app.exception
+    assert next(field for field in app.text_input if field.label == "Name this climb").value == ""
+    app.selectbox(key="repeat_climb_ride").select(original_ride).run()
+    assert not app.exception
+    app.selectbox[1].select(0).run()
+    assert not app.exception
     next(button for button in app.button if button.label == "Find climb comparisons").click().run()
     assert not app.exception
     table = next(frame for frame in app.dataframe if frame.proto.alt.startswith("Recorded attempts"))
@@ -287,7 +429,7 @@ def test_compare_climbs_shows_attempts_from_selected_ride_and_history(tmp_path, 
     assert next(item for item in app.metric if item.label == "Latest ranks").value.endswith("of 3")
 
     def save(name):
-        app.text_input(key="new_climb_name").input(name)
+        next(field for field in app.text_input if field.label == "Name this climb").input(name)
         next(button for button in app.button if button.label == "Save climb").click().run()
         assert not app.exception
 
@@ -296,12 +438,32 @@ def test_compare_climbs_shows_attempts_from_selected_ride_and_history(tmp_path, 
     save("test HILL")
     assert any("already saved" in item.value for item in app.error)
 
+    with (
+        patch("cycle_training_planner.dashboard.cached_recorded_tracks") as tracks,
+        patch("cycle_training_planner.dashboard.cached_climb_matches") as matches,
+        patch("cycle_training_planner.dashboard.cached_similar_climbs") as similar_climbs,
+    ):
+        fresh_app = AppTest.from_file(
+            str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30
+        )
+        fresh_app.session_state["planner_tabs"] = "Compare climbs"
+        fresh_app.run()
+        assert not fresh_app.exception
+        assert fresh_app.session_state["climb_source"] == "Saved climbs"
+        assert fresh_app.selectbox(key="saved_climb_name").value is None
+        tracks.assert_not_called()
+        matches.assert_not_called()
+        similar_climbs.assert_not_called()
+
     app.session_state["climb_source"] = "Saved climbs"
     app.run()
     assert not app.exception
-    overview = next(frame for frame in app.dataframe if frame.proto.alt.startswith("Latest, typical"))
+    overview = next(frame for frame in app.dataframe if frame.proto.alt.startswith("Saved climbs"))
     assert list(overview.value["Climb"]) == ["Test hill"]
-    assert list(overview.value["Attempts"]) == [2]
+    assert app.selectbox(key="saved_climb_name").value is None
+    assert not any(frame.proto.alt.startswith("Recorded attempts") for frame in app.dataframe)
+    app.selectbox(key="saved_climb_name").select("Test hill").run()
+    assert not app.exception
     assert any(frame.proto.alt.startswith("Recorded attempts") for frame in app.dataframe)
 
     app.button(key="remove_saved_climb").click().run()

@@ -14,6 +14,7 @@ from googleapiclient.errors import HttpError
 
 from cycle_training_planner import Plan
 from cycle_training_planner.dashboard import (
+    _route_recorded_features, _show_route_climb_names, _show_route_profile,
     show_compare_climbs_page, show_dashboard, show_recent_climbs_page, show_route_suggestions_page,
     show_target_event_page,
 )
@@ -379,6 +380,22 @@ with plan_tab:
         else:
             ascent_label = "not available"
         st.write(f"**{route.name}** · {route.distance_km:.1f} km · ascent: {ascent_label}")
+        if plan_tab.open and route.source in ("BikeComputer routes backup", "BikeComputer sessions backup"):
+            with st.expander("Name climbs on this route", on_change="rerun") as climb_editor:
+                if climb_editor.open:
+                    if route.source == "BikeComputer routes backup" and route.source_id:
+                        _show_route_profile(DATA_DIR, route, set(), "editing")
+                    elif selected_sessions:
+                        try:
+                            _, climbs, _ = _route_recorded_features(
+                                DATA_DIR, [asdict(item) for item in selected_sessions],
+                            )
+                            if climbs:
+                                _show_route_climb_names(DATA_DIR, route, climbs, "editing_sessions")
+                            else:
+                                st.info("No climbs were found in the selected rides.")
+                        except (OSError, ValueError, sqlite3.Error) as exc:
+                            st.error(f"Could not load climbs from the selected rides: {exc}")
     st.header("2. Plan settings")
     st.caption(
         "Distances are in kilometres. The target-event estimate is in the Target event tab; "

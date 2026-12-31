@@ -104,6 +104,14 @@ the duration uses the speed for the climb's average gradient; otherwise it uses
 the route's average pace. The biggest climbs fill the space left by the
 stops. For a route built from sessions, stops of four minutes or more and climbs of at
 least 40 m come from the recordings; lunch and tea are added or lengthened.
+Name a climb from the active route on Target event, or expand **Name climbs
+on this route** when editing a plan. **Suggest climb name** sends the selected
+summit's coordinates to the public Overpass API and suggests a nearby named
+OpenStreetMap feature; review and edit it before saving. Map data © OpenStreetMap
+contributors. Saving adds the climb's GPS line to **Compare climbs**, where it
+can be renamed and matched against recorded rides. Saved names also appear on
+matching route-card climbs. The lookup is not automatic and names may not
+actually describe the climb.
 Edit the start time, stops and controls, then select **Save and update card**
 (stored in the app data folder). For a BikeComputer route, the Waypoint column
 can fill a stop's position from the route's item points; it overrides **At km**
@@ -192,9 +200,11 @@ The **Compare climbs** tab tracks climbs you have named, or finds climb
 candidates in any ride and searches the local sessions backup. Under **A ride**,
 choose a ride and candidate; a map shows where the climb is, from Start to Top,
 with the rest of the ride for context. Then select **Find climb comparisons**. To keep a
-climb, give it a name and select **Save climb**. **Saved climbs** shows the
-latest, typical and best speed for each one, with full results for the selected
-climb, without searching again. Saved climbs (name and GPS line) are stored in
+climb, give it a name and select **Save climb**. Optionally select **Suggest
+climb name** to search OpenStreetMap via Overpass using the selected summit
+coordinates; review the suggestion before saving. **Saved climbs** lists saved
+climbs without searching ride history. Select one to find its latest, typical
+and best speeds and comparisons. Saved climbs (name and GPS line) are stored in
 `saved-climbs.yaml` in the app data folder, outside the repository.
 
 Results separate possible attempts on the same GPS path

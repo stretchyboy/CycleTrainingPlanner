@@ -64,6 +64,7 @@ def event_features(tracks, sessions):
                         "gradient": climb.gain_m * 100 / climb.distance_m,
                         "elevation_start": climb.points[0].elevation,
                         "elevation_end": climb.points[-1].elevation,
+                        "reference": climb,
                     })
         offset_km += session["distance_km"]
     return stops, climbs
@@ -239,7 +240,7 @@ def _fit(faces, titles, distance_km):
     inner_height = CARD_HEIGHT_MM - 2 * CARD_PADDING_MM - TITLE_MM
     font = min(
         inner_width / sum(widths),
-        inner_height / ((max(face_line_count(face) for face in faces) + 1) * LINE_HEIGHT),
+        (inner_height - 0.8) / ((max(face_line_count(face) for face in faces) + 1) * LINE_HEIGHT),
     )
     title_font = min(font, inner_width / (max(map(len, titles)) * BOLD_CHAR_EM))
     return font, title_font, [100 * width / sum(widths) for width in widths]
@@ -262,7 +263,7 @@ def _face(title, rows, distance_km, font, title_font, widths):
         f"<th class='what'>{name}</th>" if name == "What" else f"<th>{name}</th>" for name in COLUMNS
     )
     return (
-        f"<section style='font-size:{font:.2f}mm'>"
+        f"<section style='font-size:{font:.3f}mm'>"
         f"<h2 style='font-size:{title_font:.2f}mm'>{escape(title)}</h2><table>"
         f"<colgroup>{columns}</colgroup><thead><tr>{headings}</tr></thead>"
         f"<tbody>{body}</tbody></table></section>"
@@ -317,7 +318,7 @@ def badger_route_json(route, timetable, climbs):
         features.append(feature)
     for index, climb in enumerate(sorted(climbs, key=lambda item: item["km"]), 1):
         feature = {
-            "type": "climb", "name": f"Climb {index}",
+            "type": "climb", "name": climb.get("name") or f"Climb {index}",
             "dist_start": round(climb["km"], 3),
             "dist_end": round(climb["km"] + climb["length_km"], 3),
         }

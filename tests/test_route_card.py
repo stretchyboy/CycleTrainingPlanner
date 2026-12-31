@@ -78,7 +78,7 @@ def test_faces_split_at_lunch_and_show_distance_left():
     assert [row["km"] for row in back] == [70, 100, 120, 150, 180]
     html = card_html("Test", 180, (front, back))
     assert "<td>70</td><td class='togo'>110.00</td>" in html
-    assert "<th>Dist</th><th>Left</th>" in html and "<th>Elapsed</th>" in html
+    assert "<th>Dist</th><th>Left</th>" in html and "<th>Time</th>" in html
     assert "width: 53.98mm" in html and "height: 85.6mm" in html
     assert "border-radius: 3.18mm" in html
     assert face_line_count(front) == face_line_count(back) == 6
