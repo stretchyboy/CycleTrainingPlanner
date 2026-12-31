@@ -623,9 +623,11 @@ def _show_route_profile(data_dir, route, excluded_session_ids, context="active")
         for climb in climbs:
             climb["speed_kph"] = speed_for_gradient(climb["gradient"], speeds)
     if climbs:
-        st.dataframe(
+        table = st.empty()
+        climbs = _show_route_climb_names(data_dir, route, climbs, context)
+        table.dataframe(
             pd.DataFrame([
-                {"At km": climb["km"], "Length (km)": climb["length_km"],
+                {"Name": climb.get("name", ""), "At km": climb["km"], "Length (km)": climb["length_km"],
                  "Climb (m)": climb["gain_m"], "Gradient (%)": climb["gradient"]}
                 for climb in climbs
             ]),
@@ -634,9 +636,8 @@ def _show_route_profile(data_dir, route, excluded_session_ids, context="active")
                 name: st.column_config.NumberColumn(format="%.0f" if name == "Climb (m)" else "%.1f")
                 for name in ("At km", "Length (km)", "Climb (m)", "Gradient (%)")
             },
-            alt="Climbs on the route with where they start, length, height gained and gradient.",
+            alt="Climbs on the route with names, starting points, length, height gained and gradient.",
         )
-        climbs = _show_route_climb_names(data_dir, route, climbs, context)
     return climbs, speed
 
 
@@ -1236,6 +1237,11 @@ def _show_climb_in_ride(saved_path, by_id, backup, backup_version):
         list(by_id),
         format_func=lambda source_id: (
             f"{by_id[source_id].start:%Y-%m-%d} — {by_id[source_id].title} (#{source_id})"
+            + (
+                f" — {by_id[source_id].distance_km:.1f} km"
+                if by_id[source_id].distance_km is not None
+                else " — distance unavailable"
+            )
         ),
         key="repeat_climb_ride",
     )
@@ -1251,7 +1257,8 @@ def _show_climb_in_ride(saved_path, by_id, backup, backup_version):
         format_func=lambda index: (
             f"Climb {index + 1} — after GPS km {climbs[index].points[0].distance_m / 1000:.1f}, "
             f"{climbs[index].distance_m / 1000:.2f} km, "
-            f"{climbs[index].gain_m:.0f} m ascent"
+            f"{climbs[index].gain_m:.0f} m ascent, "
+            f"{climbs[index].gain_m * 100 / climbs[index].distance_m:.1f}% average gradient"
         ),
         index=None,
         key=f"repeat_climb_candidate_{chosen_id}",

@@ -95,6 +95,49 @@ def test_route_name_suggestion_requires_click_and_can_be_edited_and_saved(tmp_pa
         assert any("My climb" in message.value for message in app.success)
 
 
+def route_profile_app(data_dir):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from cycle_training_planner.dashboard import _show_route_profile
+
+    route = SimpleNamespace(source_id="123", distance_km=0.3, ascent_m=36)
+    _show_route_profile(Path(data_dir), route, set())
+
+
+def test_elevation_profile_table_shows_saved_and_new_climb_names(tmp_path):
+    (tmp_path / "backup_routes.db").touch()
+    first = route_reference()
+    second = Climb(0, tuple(
+        TrackPoint(point.latitude + 10_000, point.longitude, point.elevation, point.time_ms, point.distance_m)
+        for point in first.points
+    ))
+    saved_path = tmp_path / "saved-climbs.yaml"
+    save_climb(saved_path, "First hill", first)
+    climbs = [
+        {"km": 0.0, "length_km": 0.3, "gain_m": 36, "gradient": 12, "reference": first},
+        {"km": 0.1, "length_km": 0.3, "gain_m": 36, "gradient": 12, "reference": second},
+    ]
+    with (
+        patch("cycle_training_planner.dashboard.route_points", return_value=[(1, 1), (2, 2)]),
+        patch("cycle_training_planner.dashboard.needed_tiles", return_value=[]),
+        patch("cycle_training_planner.dashboard.cached_route_profile", return_value=[(0, 100, 0), (300, 136, 0)]),
+        patch("cycle_training_planner.dashboard.profile_climbs", return_value=climbs),
+    ):
+        app = AppTest.from_function(route_profile_app, args=(str(tmp_path),), default_timeout=30).run()
+        assert not app.exception
+        assert list(app.dataframe[0].value["Name"]) == ["First hill", ""]
+        app.selectbox[0].select(1).run()
+        assert not app.exception
+        app.text_input[0].input("Second hill")
+        next(button for button in app.button if button.label == "Save climb").click().run()
+        assert not app.exception
+        assert list(app.dataframe[0].value["Name"]) == ["First hill", "Second hill"]
+        rename_climb(saved_path, "First hill", "Renamed hill")
+        app = AppTest.from_function(route_profile_app, args=(str(tmp_path),), default_timeout=30).run()
+        assert not app.exception
+        assert list(app.dataframe[0].value["Name"]) == ["Renamed hill", "Second hill"]
+
+
 def saved_route_climb_app(data_dir):
     from pathlib import Path
     from cycle_training_planner.dashboard import _show_saved_climbs
@@ -365,8 +408,9 @@ def test_compare_climbs_shows_attempts_from_selected_ride_and_history(tmp_path, 
         )
         for ride_id in (1, 2, 3):
             start = datetime.combine(today - timedelta(days=ride_id), datetime.min.time())
-            db.execute("INSERT INTO sessions VALUES (?, ?, 0, ?, 3600000, 10000, 100)",
-                       (ride_id, f"Ride {ride_id}", int(start.timestamp() * 1000)))
+            db.execute("INSERT INTO sessions VALUES (?, ?, 0, ?, 3600000, ?, 100)",
+                       (ride_id, f"Ride {ride_id}", int(start.timestamp() * 1000),
+                        None if ride_id == 3 else 10000))
     rows = []
     for session_id in (1, 2, 3):
         start = int(datetime.combine(today - timedelta(days=session_id), datetime.min.time()).timestamp() * 1000)
@@ -391,9 +435,13 @@ def test_compare_climbs_shows_attempts_from_selected_ride_and_history(tmp_path, 
     app.session_state["planner_tabs"] = "Compare climbs"
     app.run()
     assert not app.exception
+    ride_options = app.selectbox(key="repeat_climb_ride").options
+    assert any("Ride 1" in option and "10.0 km" in option for option in ride_options)
+    assert any("Ride 3" in option and "distance unavailable" in option for option in ride_options)
     assert not app.get("deck_gl_json_chart")
     assert app.selectbox[1].label == "Detected climb"
     assert app.selectbox[1].value is None
+    assert "7.2% average gradient" in app.selectbox[1].options[0]
     app.selectbox[1].select(0).run()
     assert not app.exception
     assert app.get("deck_gl_json_chart")
