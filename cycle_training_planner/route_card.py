@@ -16,10 +16,11 @@ MIN_CARD_GAIN = 40
 FACE_ROWS = 22
 # Average character widths for Arial, as a fraction of the font size.
 CHAR_EM, BOLD_CHAR_EM, CELL_PADDING_EM = 0.57, 0.62, 0.2
-CARD_WIDTH_MM, CARD_HEIGHT_MM, CARD_PADDING_MM, TITLE_MM = 53.98, 85.6, 1.0, 3.2
+CARD_WIDTH_MM, CARD_HEIGHT_MM, CARD_PADDING_MM, TITLE_MM = 53.98, 85.6, 1.0, 4.2
 CARD_CORNER_RADIUS_MM = 3.18
 LINE_HEIGHT = 1.2
 COLUMNS = ("Dist", "Left", "What", "Time")
+# Conservative Arial header widths, in em.
 HEADER_WIDTH_EM = {"Dist": 1.98, "Left": 1.94, "What": 2.55, "Time": 2.42}
 DRINK_BREAK_MINUTES = 5
 MARKER_KM = 50
@@ -250,8 +251,10 @@ def _climb_name_width(name):
             width = 0.32
         elif char in "frt":
             width = 0.4
-        elif char.isascii():
+        elif char.isascii() and (char.isalnum() or char in "-_/()"):
             width = 0.62
+        elif char.isascii():
+            width = 1.05
         else:
             width = 1.1
         widths.append(width)
@@ -277,7 +280,7 @@ def _fit(faces, titles, distance_km):
         inner_width / sum(widths),
         (inner_height - 0.8) / ((max(face_line_count(face) for face in faces) + 1) * LINE_HEIGHT),
     )
-    title_font = min(font, inner_width / (max(map(len, titles)) * BOLD_CHAR_EM))
+    title_font = min(font, TITLE_MM * 0.95, inner_width / (max(map(len, titles)) * BOLD_CHAR_EM))
     return font, title_font, [100 * width / sum(widths) for width in widths]
 
 
