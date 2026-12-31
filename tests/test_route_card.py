@@ -1,15 +1,18 @@
 from datetime import datetime, time
 import json
+import sqlite3
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from cycle_training_planner.recurring_climbs import TrackPoint
 from cycle_training_planner.route_card import (
-    Timetable, badger_route_json, card_faces, card_html, default_stops, event_features,
+    Timetable, badger_route_json, card_faces, card_html, default_stops, event_features, face_line_count,
 )
 from cycle_training_planner.route_card_settings import load_card_settings
+from cycle_training_planner.routes import waypoints_from_backup
 
 
 def recording(minutes_stopped):
@@ -48,7 +51,16 @@ def test_arrivals_include_earlier_stops_and_drink_breaks_and_roll_over_midnight(
     # The 1-hour and 2-hour drink breaks fall around the 1.5-hour control, so only hour 3 is added.
     assert timetable.clock(timetable.arrival(30)) == "23:30"
     assert timetable.clock(timetable.arrival(80)) == "02:35 +1"
-    assert "&lt;Control&gt;" in card_html("Test", 80, card_faces(timetable, []))
+    rows = card_faces(timetable, [])[0]
+    assert rows[0]["time"] == "0:00"
+    assert next(row for row in rows if row["km"] == 30)["time"] == "1:30"
+    assert rows[-1]["time"] == "4:35"
+    assert "&lt;Control&gt;" in card_html("Test", 80, [rows])
+
+
+def test_elapsed_time_does_not_wrap_at_24_hours():
+    timetable = Timetable(datetime(2027, 5, 1, 8), [], 300, 10, 0, drink_breaks=False)
+    assert card_faces(timetable, [])[0][-1]["time"] == "30:00"
 
 
 def test_faces_split_at_lunch_and_show_distance_left():
@@ -58,14 +70,40 @@ def test_faces_split_at_lunch_and_show_distance_left():
         180, 20, 0, drink_breaks=False,
     )
     climbs = [{"km": km, "length_km": 1.0, "gain_m": km, "gradient": 5} for km in (10, 70, 90, 120)]
-    front, back = card_faces(timetable, climbs, capacity=5)
+    front, back = card_faces(timetable, climbs, capacity=6)
     assert [row["km"] for row in front] == [0, 10, 30, 50, 70]
     assert front[-1]["what"] == "Lunch 30m"
-    assert (back[0]["what"], back[0]["time"]) == ("Leave Lunch", "12:10")
+    assert (back[0]["what"], back[0]["time"]) == ("Leave Lunch", "4:10")
     # Only the biggest climb after lunch fits beside the stops, marker and finish.
     assert [row["km"] for row in back] == [70, 100, 120, 150, 180]
-    assert "<td>70</td><td class='togo'>110</td>" in card_html("Test", 180, (front, back))
+    html = card_html("Test", 180, (front, back))
+    assert "<td>70</td><td class='togo'>110.00</td>" in html
+    assert "<th>Dist</th><th>Left</th>" in html and "<th>Elapsed</th>" in html
+    assert "width: 53.98mm" in html and "height: 85.6mm" in html
+    assert "border-radius: 3.18mm" in html
+    assert face_line_count(front) == face_line_count(back) == 6
     assert card_faces(timetable, [], turn_km=30, capacity=5)[1][0]["what"] == "Leave Cafe"
+
+
+def test_climbs_take_two_lines_and_show_gradient_speed_duration():
+    timetable = Timetable(datetime(2027, 5, 1, 8), [], 60, 20, 0, drink_breaks=False)
+    climbs = [
+        {"km": 10, "length_km": 2.0, "gain_m": 100, "gradient": 5, "speed_kph": 10,
+         "name": "Hill & Dale"},
+        {"km": 20, "length_km": 1.0, "gain_m": 50, "gradient": 5},
+    ]
+    face = card_faces(timetable, climbs)[0]
+    first, second = [row for row in face if row.get("details")]
+    assert first["what"] == "▲ Hill & Dale" and first["details"] == "5%"
+    assert (first["climb_length"], first["climb_duration"]) == ("2.0km", "~12m")
+    assert second["what"] == "▲ Climb 2" and second["details"] == "5%"
+    assert (second["climb_length"], second["climb_duration"]) == ("1.0km", "~3m")
+    html = card_html("Test", 60, [face])
+    assert (
+        "<td>10</td><td class='togo'>50.00<br><em>2.0km</em></td>"
+        "<td class='what'>▲ Hill &amp; Dale<br>5%</td>"
+        "<td>0:30<br><em>~12m</em></td>"
+    ) in html
 
 
 def test_card_that_fits_uses_one_face_with_a_bigger_font():
@@ -75,8 +113,8 @@ def test_card_that_fits_uses_one_face_with_a_bigger_font():
     assert [row["km"] for row in face] == [0, 10, 50, 60]
     html = card_html("Test", 60, [face])
     assert html.count("<section") == 1 and "1/1" not in html
-    # Few rows leave the width as the limit, well above the old 7pt (2.47 mm).
-    assert float(html.split("<section style='font-size:")[1].split("mm")[0]) > 3
+    # The wider elapsed and precise remaining-distance columns must stay legible.
+    assert float(html.split("<section style='font-size:")[1].split("mm")[0]) > 2.47
 
 
 def test_badger_export_orders_all_features_and_uses_elapsed_pace():
@@ -147,3 +185,109 @@ def test_route_download_uses_compact_badger_json(tmp_path):
     data = download_call.args[1]
     assert len(data.encode("utf-8")) < 1024
     assert json.loads(data)["routes"][0]["features"][0]["type"] == "start"
+
+
+def make_waypoint_backup(path):
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE routes (_id INTEGER, distance REAL)")
+        db.execute("CREATE TABLE item_points (_id INTEGER, route_id INTEGER, lat INTEGER, lon INTEGER)")
+        db.execute("CREATE TABLE route_partdistances (_id INTEGER, route_id INTEGER, part_distance REAL)")
+        db.execute("INSERT INTO routes VALUES (134, 120)")
+        db.executemany("INSERT INTO item_points VALUES (?, 134, ?, ?)", [
+            (1, 53000000, -1000000), (2, 53100000, -1100000), (3, 53200000, -1200000),
+        ])
+        db.executemany("INSERT INTO route_partdistances VALUES (?, 134, ?)", [(1, 30), (2, 90)])
+
+
+def waypoint_card_app(data_dir):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from cycle_training_planner.dashboard import _show_route_card
+
+    _show_route_card(
+        Path(data_dir), "event.yaml",
+        {"route": {"source": "BikeComputer routes backup", "source_id": "134"}, "settings": {
+            "planName": "Event", "event_date": "2027-05-22", "lunchStopMinutes": 30, "slowdownPercent": 0,
+        }},
+        SimpleNamespace(name="Event", distance_km=120.0, ascent_m=None),
+        SimpleNamespace(moving_speed_kph=15.0, speed_basis="recent sections"),
+    )
+
+
+def test_waypoints_use_ordered_segment_distances_and_validate_backup(tmp_path):
+    path = tmp_path / "backup_routes.db"
+    make_waypoint_backup(path)
+    points = waypoints_from_backup(path, "134", 120)
+    assert [point["distance_remaining_km"] for point in points] == [120, 90, 0]
+    assert (points[1]["lat"], points[1]["lon"]) == (53.1, -1.1)
+    with sqlite3.connect(path) as db:
+        db.execute("DELETE FROM route_partdistances WHERE _id=2")
+    with pytest.raises(ValueError, match="waypoint distances"):
+        waypoints_from_backup(path, "134", 120)
+
+
+def test_waypoint_stop_is_saved_by_location_and_remaining_and_exported(tmp_path):
+    make_waypoint_backup(tmp_path / "backup_routes.db")
+    app = AppTest.from_function(waypoint_card_app, args=(str(tmp_path),), default_timeout=30).run()
+    assert not app.exception
+    editor_key = "route_card_stops_event.yaml_0_0"
+    app.session_state[editor_key] = {
+        "edited_rows": {0: {"waypoint": "Waypoint 1 (90.0 km left)", "label": "Cafe"}},
+        "added_rows": [], "deleted_rows": [],
+    }
+    app.time_input[0].set_value(time(6, 30)).run()
+    assert not app.exception
+    assert app.dataframe[0].value.iloc[0]["km"] == 30
+    assert app.dataframe[0].value.iloc[0]["label"] == "Cafe"
+    assert not (tmp_path / "route-card-event.yaml").exists()
+    next(button for button in app.button if button.label == "Save and update card").click().run()
+    assert not app.exception
+    path = tmp_path / "route-card-event.yaml"
+    start, stops, turn_km = load_card_settings(path, 120)
+    assert start == time(6, 30)
+    assert stops == [{
+        "km": 30.0, "label": "Cafe", "minutes": 30,
+        "lat": 53.1, "lon": -1.1, "distance_remaining_km": 90.0,
+    }]
+    assert turn_km == 30
+    assert load_card_settings(path, 130)[1][0]["km"] == 40
+    timetable = Timetable(datetime(2027, 5, 22, 8), stops, 120, 15, 0)
+    feature = json.loads(badger_route_json(SimpleNamespace(name="Event", distance_km=120), timetable, []))[
+        "routes"
+    ][0]["features"][1]
+    assert (feature["dist"], feature["dist_remaining"], feature["lat"], feature["lon"]) == (
+        30, 90, 53.1, -1.1,
+    )
+
+    with sqlite3.connect(tmp_path / "backup_routes.db") as db:
+        db.execute("UPDATE item_points SET lat=53500000 WHERE _id=2")
+    app.run()
+    next(button for button in app.button if button.label == "Save and update card").click().run()
+    assert not app.exception
+    assert load_card_settings(path, 120)[1] == stops
+
+    app.session_state["route_card_stops_event.yaml_2_0"] = {
+        "edited_rows": {0: {"km": 31.0}}, "added_rows": [], "deleted_rows": [],
+    }
+    next(button for button in app.button if button.label == "Save and update card").click().run()
+    assert not app.exception
+    assert load_card_settings(path, 120)[1] == [{"km": 31.0, "label": "Cafe", "minutes": 30}]
+
+
+def test_waypoint_can_be_selected_for_new_stop_without_manual_distance(tmp_path):
+    make_waypoint_backup(tmp_path / "backup_routes.db")
+    app = AppTest.from_function(waypoint_card_app, args=(str(tmp_path),), default_timeout=30).run()
+    app.session_state["route_card_stops_event.yaml_0_0"] = {
+        "edited_rows": {},
+        "added_rows": [{"waypoint": "Waypoint 0 (120.0 km left)", "label": "Control", "minutes": 5}],
+        "deleted_rows": [],
+    }
+    app.run()
+    assert not app.exception
+    assert app.dataframe[0].value.iloc[1]["km"] == 0
+    next(button for button in app.button if button.label == "Save and update card").click().run()
+    assert not app.exception
+    _, stops, _ = load_card_settings(tmp_path / "route-card-event.yaml", 120)
+    assert stops[1]["label"] == "Control"
+    assert stops[1]["km"] == 0

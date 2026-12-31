@@ -17,8 +17,9 @@ FACE_ROWS = 22
 # Average character widths for Arial, as a fraction of the font size.
 CHAR_EM, BOLD_CHAR_EM, CELL_PADDING_EM = 0.57, 0.62, 0.3
 CARD_WIDTH_MM, CARD_HEIGHT_MM, CARD_PADDING_MM, TITLE_MM = 53.98, 85.6, 1.5, 3.2
+CARD_CORNER_RADIUS_MM = 3.18
 LINE_HEIGHT = 1.2
-COLUMNS = ("Done", "Left", "What", "Time")
+COLUMNS = ("Dist", "Left", "What", "Time")
 DRINK_BREAK_MINUTES = 5
 MARKER_KM = 50
 MEAL_SEARCH_KM = 25
@@ -126,21 +127,33 @@ class Timetable:
         days = (moment.date() - self.start.date()).days
         return f"{moment:%H:%M}" + (f" +{days}" if days else "")
 
+    def elapsed(self, moment):
+        minutes = round((moment - self.start).total_seconds() / 60)
+        return f"{minutes // 60}:{minutes % 60:02d}"
+
+    def climb_minutes(self, climb):
+        start = climb["km"]
+        end = start + climb["length_km"]
+        hours = self._moving(end) - self._moving(start)
+        if climb.get("speed_kph"):
+            hours *= self.speed_kph / climb["speed_kph"]
+        return max(1, round(hours * 60))
+
     def rows(self):
         """Start, stops, distance markers and finish, in route order."""
         entries = [(stop["km"], stop["label"], stop["minutes"]) for stop in self.stops]
         for marker in range(MARKER_KM, int(self.distance_km), MARKER_KM):
             if all(abs(marker - stop["km"]) > 5 for stop in self.stops):
                 entries.append((float(marker), "", 0))
-        rows = [{"km": 0.0, "what": "Start", "time": self.clock(self.start), "stop": True}]
+        rows = [{"km": 0.0, "what": "Start", "time": self.elapsed(self.start), "stop": True}]
         for km, label, minutes in sorted(entries):
             rows.append({
                 "km": km, "what": f"{label} {minutes}m" if minutes else label,
-                "time": self.clock(self.arrival(km)), "stop": bool(label or minutes),
+                "time": self.elapsed(self.arrival(km)), "stop": bool(label or minutes),
             })
         rows.append({
             "km": self.distance_km, "what": "Finish",
-            "time": self.clock(self.arrival(self.distance_km)), "stop": True,
+            "time": self.elapsed(self.arrival(self.distance_km)), "stop": True,
         })
         return rows
 
@@ -157,23 +170,34 @@ def turn_stop(stops, distance_km, turn_km=None):
     return min(stops, key=lambda stop: abs(stop["km"] - turn_km))
 
 
-def _climb_rows(timetable, climbs, count):
+def _climb_rows(timetable, climbs, available_lines):
     biggest = sorted(climbs, key=lambda climb: climb["gain_m"], reverse=True)
     return [
         {
-            "km": climb["km"], "what": f"▲{climb['length_km']:.1f}km {climb['gradient']:.0f}%",
-            "time": timetable.clock(timetable.arrival(climb["km"])), "stop": False,
+            "km": climb["km"], "what": f"▲ {climb['card_name']}",
+            "details": f"{climb['gradient']:.0f}%",
+            "climb_length": f"{climb['length_km']:.1f}km",
+            "climb_duration": f"~{timetable.climb_minutes(climb)}m",
+            "time": timetable.elapsed(timetable.arrival(climb["km"])), "stop": False,
         }
-        for climb in biggest[:max(0, count)]
+        for climb in biggest[:max(0, available_lines // 2)]
     ]
+
+
+def face_line_count(face):
+    return sum(1 + bool(row.get("details")) for row in face)
 
 
 def card_faces(timetable, climbs, turn_km=None, capacity=FACE_ROWS):
     """One face if the whole route fits, else two split at the turn-over stop."""
     rows = timetable.rows()
-    if len(rows) + len(climbs) <= capacity:
+    climbs = [
+        {**climb, "card_name": climb.get("name") or f"Climb {index}"}
+        for index, climb in enumerate(sorted(climbs, key=lambda item: item["km"]), 1)
+    ]
+    if len(rows) + 2 * len(climbs) <= capacity:
         # A sort by distance alone keeps a stop ahead of a climb that starts there.
-        return [sorted(rows + _climb_rows(timetable, climbs, len(climbs)), key=lambda row: row["km"])]
+        return [sorted(rows + _climb_rows(timetable, climbs, 2 * len(climbs)), key=lambda row: row["km"])]
 
     turn = turn_stop(timetable.stops, timetable.distance_km, turn_km)
     split = turn["km"] if turn else timetable.distance_km / 2
@@ -182,7 +206,7 @@ def card_faces(timetable, climbs, turn_km=None, capacity=FACE_ROWS):
     if turn:
         leave = timetable.arrival(split) + timedelta(minutes=turn["minutes"])
         second.insert(0, {
-            "km": split, "what": f"Leave {turn['label']}", "time": timetable.clock(leave), "stop": True,
+            "km": split, "what": f"Leave {turn['label']}", "time": timetable.elapsed(leave), "stop": True,
         })
 
     faces = []
@@ -196,7 +220,7 @@ def card_faces(timetable, climbs, turn_km=None, capacity=FACE_ROWS):
 
 
 def _cells(row, distance_km):
-    return (f"{row['km']:.0f}", f"{distance_km - row['km']:.0f}", row["what"], row["time"])
+    return (f"{row['km']:.0f}", f"{distance_km - row['km']:.2f}", row["what"], row["time"])
 
 
 def _fit(faces, titles, distance_km):
@@ -206,12 +230,16 @@ def _fit(faces, titles, distance_km):
         for column, text in enumerate(_cells(row, distance_km)):
             bold = column == 1 or (column == 2 and row["stop"])
             widths[column] = max(widths[column], len(text) * (BOLD_CHAR_EM if bold else CHAR_EM))
+        if row.get("details"):
+            widths[2] = max(widths[2], len(row["details"]) * CHAR_EM)
+            widths[1] = max(widths[1], len(row["climb_length"]) * CHAR_EM)
+            widths[3] = max(widths[3], len(row["climb_duration"]) * CHAR_EM)
     widths = [width + CELL_PADDING_EM for width in widths]
     inner_width = CARD_WIDTH_MM - 2 * CARD_PADDING_MM
     inner_height = CARD_HEIGHT_MM - 2 * CARD_PADDING_MM - TITLE_MM
     font = min(
         inner_width / sum(widths),
-        inner_height / ((max(len(face) for face in faces) + 1) * LINE_HEIGHT),
+        inner_height / ((max(face_line_count(face) for face in faces) + 1) * LINE_HEIGHT),
     )
     title_font = min(font, inner_width / (max(map(len, titles)) * BOLD_CHAR_EM))
     return font, title_font, [100 * width / sum(widths) for width in widths]
@@ -220,8 +248,12 @@ def _fit(faces, titles, distance_km):
 def _face(title, rows, distance_km, font, title_font, widths):
     body = "".join(
         f"<tr class='{'stop' if row['stop'] else 'climb'}'>"
-        f"<td>{done}</td><td class='togo'>{left}</td>"
-        f"<td class='what'>{escape(what)}</td><td>{escape(when)}</td></tr>"
+        f"<td>{done}</td><td class='togo'>{left}"
+        f"{'<br><em>' + escape(row['climb_length']) + '</em>' if row.get('details') else ''}</td>"
+        f"<td class='what'>{escape(what)}"
+        f"{'<br>' + escape(row['details']) if row.get('details') else ''}</td>"
+        f"<td>{escape(when)}"
+        f"{'<br><em>' + escape(row['climb_duration']) + '</em>' if row.get('details') else ''}</td></tr>"
         for row in rows
         for done, left, what, when in [_cells(row, distance_km)]
     )
@@ -241,18 +273,19 @@ _STYLE = f"""
 .route-cards {{ display: flex; font-family: Arial, sans-serif; color: #000; }}
 .route-cards section {{ box-sizing: border-box; flex: none; width: {CARD_WIDTH_MM}mm;
   height: {CARD_HEIGHT_MM}mm; padding: {CARD_PADDING_MM}mm; overflow: hidden; background: #fff;
-  border: 0.2mm dashed #777; line-height: {LINE_HEIGHT}; }}
+  border: 0.2mm dashed #777; border-radius: {CARD_CORNER_RADIUS_MM}mm; line-height: {LINE_HEIGHT}; }}
 .route-cards h2 {{ font-family: Arial, sans-serif; font-weight: bold; line-height: {TITLE_MM}mm;
   margin: 0; padding: 0; white-space: nowrap; overflow: hidden; color: #000; }}
 .route-cards table {{ width: 100%; border-collapse: collapse; table-layout: fixed; margin: 0;
   font-size: inherit; }}
 .route-cards th, .route-cards td {{ padding: 0 {CELL_PADDING_EM / 2}em; border: 0;
   text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #000;
-  font-size: inherit; line-height: {LINE_HEIGHT}; }}
+  font-size: inherit; line-height: {LINE_HEIGHT}; vertical-align: top; }}
 .route-cards th {{ border-bottom: 0.2mm solid #000; font-weight: bold; }}
 .route-cards tbody tr:nth-child(even) {{ background: #e8e8e8; }}
 .route-cards .what {{ text-align: left; }}
 .route-cards .togo, .route-cards tr.stop .what {{ font-weight: bold; }}
+.route-cards td em {{ font-style: italic; font-weight: normal; }}
 """
 
 
@@ -272,10 +305,16 @@ def badger_route_json(route, timetable, climbs):
     """Export the feature format consumed by the Badger 2040 audax app."""
     features = []
     for stop in timetable.stops:
-        features.append({
+        feature = {
             "type": "info", "name": stop["label"] or "Stop", "dist": round(stop["km"], 3),
             "description": f"{stop['minutes']} min",
-        })
+        }
+        if "distance_remaining_km" in stop:
+            feature.update({
+                "lat": stop["lat"], "lon": stop["lon"],
+                "dist_remaining": round(stop["distance_remaining_km"], 3),
+            })
+        features.append(feature)
     for index, climb in enumerate(sorted(climbs, key=lambda item: item["km"]), 1):
         feature = {
             "type": "climb", "name": f"Climb {index}",

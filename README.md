@@ -93,20 +93,30 @@ hourly short stops are added. Event rides can inform speed estimates but do
 not increase the planned stop allowance. The selected recording is excluded
 from the prediction; overlapping rides are excluded from whole-ride matching.
 
-Below the estimate, **Route card** makes a portrait, credit-card sized card in
-route order. It uses one side if everything fits, otherwise two matching faces:
+Below the estimate, **Route card** makes a portrait, 53.98 × 85.6 mm
+credit-card sized card with rounded corners in route order. It uses one side if everything fits, otherwise two matching faces:
 turn it over at lunch, or choose another stop. The text is as large as fits. Each
-line shows km done, km to go, what is there (a stop, or a climb's length and
-gradient) and when to expect it. The biggest climbs fill the space left by the
+entry shows km done, km to go (two decimal places), what is there and estimated
+elapsed time since the start, including earlier stops. Climbs use two lines:
+their length appears in italics under Left, and estimated moving duration
+under Elapsed; the name and gradient appear under What. Where available,
+the duration uses the speed for the climb's average gradient; otherwise it uses
+the route's average pace. The biggest climbs fill the space left by the
 stops. For a route built from sessions, stops of four minutes or more and climbs of at
 least 40 m come from the recordings; lunch and tea are added or lengthened.
 Edit the start time, stops and controls, then select **Save and update card**
-(stored in the app data folder). Times use the estimate's moving pace, the
+(stored in the app data folder). For a BikeComputer route, the Waypoint column
+can fill a stop's position from the route's item points; it overrides **At km**
+as soon as it is selected. Waypoint numbering starts at zero. The location and
+route distance remaining are saved, not the
+waypoint number. Editing the distance manually removes that location. Times use the estimate's moving pace, the
 listed stops and a five-minute drink break each hour. Download the HTML file,
 print at 100% (actual size), cut round it and, if it has two faces, fold down the
 middle. **Download route data (JSON)** produces a compact `audax_routes.json`
 for the audax-e-ink app: it contains the stops and climbs, but not their
-arrival times or the route line. Replacing a
+arrival times or the route line. Waypoint-based stops also include their
+coordinates and route distance remaining; the current device app does not use
+coordinates to track detours. Replacing a
 device's existing routes may leave old ride progress associated with the new
 route; back up the device's data first. The existing Badger app needs a
 navigation fix before this export can be relied on during a ride. Neither

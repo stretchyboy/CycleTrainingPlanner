@@ -38,14 +38,14 @@ from .route_suggestions import (
 )
 from .route_card import (
     FACE_ROWS, Timetable, badger_route_json, card_faces, card_html, default_stops, event_features,
-    printable_document, turn_stop,
+    face_line_count, printable_document, turn_stop,
 )
 from .route_card_settings import load_card_settings, save_card_settings
 from .route_profile import (
     band_speeds, build_profile, download_tiles, hilly_speed_kph, needed_tiles, profile_climbs,
-    route_points, total_ascent,
+    route_points, speed_for_gradient, total_ascent,
 )
-from .routes import Route, routes_from_backup, sessions_from_backup
+from .routes import Route, routes_from_backup, sessions_from_backup, waypoints_from_backup
 from .saved_climbs import load_saved_climbs, remove_climb, save_climb
 from .storage import load_plan
 from .tasks import complete_tasks, planned_tasks, sync_tasks
@@ -512,7 +512,7 @@ def _show_route_profile(data_dir, route, excluded_session_ids):
             tuple(points), str(terrain_dir),
             tuple((terrain_dir / f"{name}.hgt.gz").stat().st_mtime_ns for name in tiles),
         )
-        speed = None
+        speed, speeds = None, {}
         if sessions_backup.is_file():
             rides = rides_from_backup(sessions_backup)
             sections, _ = _prediction_sections(sessions_backup, rides, excluded_session_ids)
@@ -522,9 +522,8 @@ def _show_route_profile(data_dir, route, excluded_session_ids):
                 if ride.start is not None and ride.start.date() >= cutoff
             }
             recent = [section for section in sections if section[0] in recent_ids]
-            speed = hilly_speed_kph(
-                profile, band_speeds(recent) if recent else band_speeds(sections, 0.10),
-            )
+            speeds = band_speeds(recent) if recent else band_speeds(sections, 0.10)
+            speed = hilly_speed_kph(profile, speeds)
     except (OSError, EOFError, ValueError, sqlite3.Error) as exc:
         st.error(f"Could not build the elevation profile: {exc}")
         return [], None
@@ -554,6 +553,9 @@ def _show_route_profile(data_dir, route, excluded_session_ids):
         "the ground, so bridges, cuttings and short sharp ramps may be wrong."
     )
     climbs = profile_climbs(profile, route.distance_km)
+    if speeds:
+        for climb in climbs:
+            climb["speed_kph"] = speed_for_gradient(climb["gradient"], speeds)
     if climbs:
         st.dataframe(
             pd.DataFrame([
@@ -576,9 +578,10 @@ def _show_route_card(data_dir, plan_id, payload, route, prediction, route_climbs
     st.caption(
         "Portrait, credit-card sized: one side if everything fits, otherwise two matching faces "
         "turned over at lunch or another stop. "
-        "Each line shows km done, km to go, what is there and when to expect it. "
+        "Each entry shows km done, km to go, what is there and elapsed time since the start. "
         "Times use the pace above, the stops below and a 5-minute drink break each "
-        "hour, so the finish can differ from the estimate above."
+        "hour, so the finish can differ from the estimate above. Climb durations estimate "
+        "moving time, using gradient-speed data when available, otherwise the route's average pace."
     )
     backup = data_dir / "backuped_sessions.db"
     settings_path = data_dir / f"route-card-{Path(plan_id).stem}.yaml"
@@ -594,13 +597,26 @@ def _show_route_card(data_dir, plan_id, payload, route, prediction, route_climbs
                 )
                 recorded, climbs = event_features(tracks, sessions)
             missing = sum(session_id not in tracks for session_id in ids)
-        saved = load_card_settings(settings_path)
+        saved = load_card_settings(settings_path, route.distance_km)
     except (OSError, ValueError, sqlite3.Error) as exc:
         st.error(f"Could not prepare the route card: {exc}")
         return
+    waypoints = []
+    routes_backup = data_dir / "backup_routes.db"
+    if payload["route"].get("source") == "BikeComputer routes backup" and payload["route"].get("source_id"):
+        if routes_backup.is_file():
+            try:
+                waypoints = waypoints_from_backup(
+                    routes_backup, payload["route"]["source_id"], route.distance_km,
+                )
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                st.warning(f"Could not load route waypoints: {exc}")
+        else:
+            st.info("Refresh the routes backup to select waypoints.")
     if not sessions:
         st.info(
-            "This route has no recorded rides, so add stops by hand."
+            "This route has no recorded rides, so add stops by hand"
+            + (" or choose a waypoint." if waypoints else ".")
             + (" Climbs come from the elevation profile." if route_climbs else "")
         )
     elif missing:
@@ -616,45 +632,112 @@ def _show_route_card(data_dir, plan_id, payload, route, prediction, route_climbs
         turn_km = None
     stops = sorted(stops, key=lambda stop: stop["km"])
     revision = st.session_state.get("route_card_revision", 0)
-    with st.form("route_card_form"):
-        chosen_start = st.time_input("Start time", start_time, key=f"route_card_start_{plan_id}_{revision}")
-        turn = turn_stop(stops, route.distance_km, turn_km)
-        turn_choice = st.selectbox(
-            "Turn the card over at", range(len(stops)),
-            index=stops.index(turn) if turn else None,
-            format_func=lambda index: f"{stops[index]['label']} (km {stops[index]['km']:.0f})",
-            key=f"route_card_turn_{plan_id}_{revision}",
+    waypoint_options = {
+        f"Waypoint {index} ({waypoint['distance_remaining_km']:.1f} km left)": waypoint
+        for index, waypoint in enumerate(waypoints)
+    }
+    if waypoints:
+        st.caption(
+            "Choose a waypoint to fill At km. The selection clears after applying; "
+            "its location and distance remaining are saved with the stop, not its number."
         )
-        edited = st.data_editor(
-            pd.DataFrame(stops, columns=["km", "label", "minutes"]),
-            num_rows="dynamic", hide_index=True, key=f"route_card_stops_{plan_id}_{revision}",
-            column_config={
-                "km": st.column_config.NumberColumn(
-                    "At km", min_value=0.0, max_value=float(route.distance_km), required=True, format="%.1f",
-                ),
-                "label": st.column_config.TextColumn("Stop or control", max_chars=40),
-                "minutes": st.column_config.NumberColumn("Minutes", min_value=0, step=1, default=5),
-            },
-            alt="Editable list of stops and controls with their distance and length.",
-        )
-        submitted = st.form_submit_button("Save and update card", icon=":material/save:")
+    editor_rows = [
+        {**stop, "waypoint": None, "original_row": index}
+        for index, stop in enumerate(stops)
+    ]
+    columns = ["km", "label", "minutes"]
+    if waypoints:
+        columns.append("waypoint")
+    columns += ["lat", "lon", "distance_remaining_km", "original_row"]
+    editor_data = pd.DataFrame(editor_rows, columns=columns).astype({
+        "km": "float64", "label": "string", "minutes": "float64",
+        "lat": "float64", "lon": "float64", "distance_remaining_km": "float64",
+        "original_row": "Int64",
+        **({"waypoint": "string"} if waypoints else {}),
+    })
+    draft_key = f"route_card_draft_{plan_id}_{revision}"
+    generation_key = f"route_card_editor_generation_{plan_id}_{revision}"
+    if draft_key not in st.session_state:
+        st.session_state[draft_key] = editor_data
+        st.session_state[generation_key] = 0
+    chosen_start = st.time_input("Start time", start_time, key=f"route_card_start_{plan_id}_{revision}")
+    turn = turn_stop(stops, route.distance_km, turn_km)
+    turn_choice = st.selectbox(
+        "Turn the card over at", range(len(stops)),
+        index=stops.index(turn) if turn else None,
+        format_func=lambda index: f"{stops[index]['label']} (km {stops[index]['km']:.0f})",
+        key=f"route_card_turn_{plan_id}_{revision}",
+    )
+    edited = st.data_editor(
+        st.session_state[draft_key],
+        num_rows="dynamic", hide_index=True,
+        key=f"route_card_stops_{plan_id}_{revision}_{st.session_state[generation_key]}",
+        column_config={
+            "km": st.column_config.NumberColumn(
+                "At km", min_value=0.0, max_value=float(route.distance_km), format="%.1f",
+            ),
+            "label": st.column_config.TextColumn("Stop or control", max_chars=40),
+            "minutes": st.column_config.NumberColumn("Minutes", min_value=0, step=1, default=5),
+            **({"waypoint": st.column_config.SelectboxColumn(
+                "Waypoint", options=list(waypoint_options),
+            )} if waypoints else {}),
+            "lat": None, "lon": None, "distance_remaining_km": None, "original_row": None,
+        },
+        disabled=["lat", "lon", "distance_remaining_km", "original_row"],
+        alt="Editable list of stops and controls with their distance and length.",
+    )
+    if waypoints and edited["waypoint"].notna().any():
+        for index, row in edited[edited["waypoint"].notna()].iterrows():
+            waypoint = waypoint_options.get(row["waypoint"])
+            if waypoint is None:
+                st.error("The selected waypoint is no longer available. Choose it again.")
+                return
+            edited.loc[index, "km"] = route.distance_km - waypoint["distance_remaining_km"]
+            for field, value in waypoint.items():
+                edited.loc[index, field] = value
+            edited.loc[index, "waypoint"] = None
+        st.session_state[draft_key] = edited
+        st.session_state[generation_key] += 1
+        st.rerun()
+    submitted = st.button("Save and update card", icon=":material/save:")
     if submitted:
-        rows = [
-            {
-                "km": float(row["km"]),
+        rows = []
+        chosen_turn_km = None
+        for _, row in edited.iterrows():
+            if pd.notna(row["km"]):
+                km = float(row["km"])
+            else:
+                st.error("Enter a distance or choose a waypoint for every stop.")
+                return
+            if not 0 <= km <= route.distance_km:
+                st.error("A stop's distance must be within the route.")
+                return
+            stop = {
+                "km": km,
                 "label": str(row["label"]).strip() if pd.notna(row["label"]) else "Stop",
                 "minutes": int(row["minutes"]) if pd.notna(row["minutes"]) else 0,
             }
-            for row in edited.to_dict("records") if pd.notna(row["km"])
-        ]
+            if (pd.notna(row["distance_remaining_km"]) and pd.notna(row["lat"])
+                    and pd.notna(row["lon"])
+                    and abs(km - (route.distance_km - row["distance_remaining_km"])) < 1e-8):
+                stop.update({
+                    "lat": float(row["lat"]), "lon": float(row["lon"]),
+                    "distance_remaining_km": float(row["distance_remaining_km"]),
+                })
+            rows.append(stop)
+            if turn_choice is not None and pd.notna(row["original_row"]) and row["original_row"] == turn_choice:
+                chosen_turn_km = km
         save_card_settings(
-            settings_path, chosen_start, rows,
-            stops[turn_choice]["km"] if turn_choice is not None else None,
+            settings_path, chosen_start, rows, chosen_turn_km,
         )
+        del st.session_state[draft_key]
+        del st.session_state[generation_key]
         st.session_state["route_card_revision"] = revision + 1
         st.rerun()
     if saved and st.button("Reset to recorded stops", key="reset_route_card"):
         settings_path.unlink(missing_ok=True)
+        del st.session_state[draft_key]
+        del st.session_state[generation_key]
         st.session_state["route_card_revision"] = revision + 1
         st.rerun()
 
@@ -665,7 +748,7 @@ def _show_route_card(data_dir, plan_id, payload, route, prediction, route_climbs
         drink_breaks="elapsed speed" not in prediction.speed_basis,
     )
     faces = card_faces(timetable, climbs, turn_km)
-    if any(len(face) > FACE_ROWS for face in faces):
+    if any(face_line_count(face) > FACE_ROWS for face in faces):
         st.warning(
             "There are too many stops for one face, so its last rows are cut off. "
             "Remove some or turn the card over at a different stop."

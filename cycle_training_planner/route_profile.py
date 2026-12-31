@@ -165,9 +165,19 @@ def band_speeds(sections, quantile=0.75):
     }
 
 
+def speed_for_gradient(gradient, speeds):
+    if not speeds:
+        return None
+    midpoints = {f"{low}% to <{high}%": (low + high) / 2 for low, high in BANDS}
+    gradient = max(BANDS[0][0], min(BANDS[-1][1] - 0.01, gradient))
+    speed = speeds.get(gradient_band(gradient))
+    if speed is None:
+        speed = speeds[min(speeds, key=lambda band: abs(midpoints[band] - gradient))]
+    return speed
+
+
 def hilly_speed_kph(profile, speeds):
     """Average moving speed over the profile, riding each section at its gradient's speed."""
-    midpoints = {f"{low}% to <{high}%": (low + high) / 2 for low, high in BANDS}
     if not profile or not speeds:
         return None
     hours, start = 0.0, 0
@@ -177,10 +187,7 @@ def hilly_speed_kph(profile, speeds):
             continue
         if length > 0:
             gradient = 100 * (profile[index][1] - profile[start][1]) / length
-            gradient = max(BANDS[0][0], min(BANDS[-1][1] - 0.01, gradient))
-            speed = speeds.get(gradient_band(gradient))
-            if speed is None:
-                speed = speeds[min(speeds, key=lambda band: abs(midpoints[band] - gradient))]
+            speed = speed_for_gradient(gradient, speeds)
             hours += length / 1000 / speed
         start = index
     return profile[-1][0] / 1000 / hours if hours else None

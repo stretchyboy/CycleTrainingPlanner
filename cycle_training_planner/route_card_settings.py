@@ -7,15 +7,23 @@ import yaml
 from .storage import _read_yaml, _write_yaml
 
 
-def load_card_settings(path):
+def load_card_settings(path, distance_km=None):
     if not path.exists():
         return None
     try:
         value = _read_yaml(path)
-        stops = [
-            {"km": float(stop["km"]), "label": str(stop["label"]), "minutes": int(stop["minutes"])}
-            for stop in value["stops"]
-        ]
+        stops = []
+        for stop in value["stops"]:
+            item = {"km": float(stop["km"]), "label": str(stop["label"]), "minutes": int(stop["minutes"])}
+            if "distance_remaining_km" in stop:
+                item["distance_remaining_km"] = float(stop["distance_remaining_km"])
+                item["lat"] = float(stop["lat"])
+                item["lon"] = float(stop["lon"])
+                if distance_km is not None:
+                    item["km"] = distance_km - item["distance_remaining_km"]
+                    if not 0 <= item["km"] <= distance_km:
+                        raise ValueError("A saved waypoint is outside the route.")
+            stops.append(item)
         turn_km = value.get("turn_km")
         return (
             time.fromisoformat(value["start_time"]), stops,

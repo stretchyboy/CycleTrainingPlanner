@@ -1,7 +1,7 @@
 import gzip
 
 from cycle_training_planner.route_profile import (
-    band_speeds, build_profile, hilly_speed_kph, needed_tiles, profile_climbs,
+    band_speeds, build_profile, hilly_speed_kph, needed_tiles, profile_climbs, speed_for_gradient,
 )
 
 
@@ -16,6 +16,13 @@ def _write_tile(directory, height_at_row):
 def test_gradient_speed_is_upper_quartile_without_outlier_rides():
     sections = [(ride, "0% to <2%", speed) for ride, speed in enumerate((14, 16, 18, 20, 60))]
     assert band_speeds(sections) == {"0% to <2%": 18.5}
+
+
+def test_climb_gradient_uses_matching_or_nearest_recorded_band():
+    speeds = {"0% to <2%": 20, "4% to <6%": 10}
+    assert speed_for_gradient(5, speeds) == 10
+    assert speed_for_gradient(7, speeds) == 10
+    assert speed_for_gradient(5, {}) is None
 
 
 def test_profile_finds_a_climb_from_terrain_heights(tmp_path):

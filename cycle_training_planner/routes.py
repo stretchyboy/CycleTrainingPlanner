@@ -1,6 +1,7 @@
 import sqlite3
 from contextlib import closing
 from dataclasses import asdict, dataclass
+from math import isfinite
 from pathlib import Path
 from typing import Optional
 
@@ -40,6 +41,50 @@ def routes_from_backup(path):
         )
         for route_id, title, distance, elevation in rows
     ]
+
+
+def waypoints_from_backup(path, route_id, distance_km):
+    uri = Path(path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        route = db.execute(
+            "SELECT distance FROM routes WHERE _id = ?", (int(route_id),)
+        ).fetchone()
+        points = db.execute(
+            "SELECT lat, lon FROM item_points WHERE route_id = ? ORDER BY _id", (int(route_id),)
+        ).fetchall()
+        parts = [
+            row[0] for row in db.execute(
+                "SELECT part_distance FROM route_partdistances WHERE route_id = ? ORDER BY _id",
+                (int(route_id),),
+            )
+        ]
+    if not route or not route[0] or abs(route[0] - distance_km) > distance_km * 0.05:
+        raise ValueError("The route in the backup no longer matches the plan's distance.")
+    if not points:
+        return []
+    if (len(parts) != len(points) - 1
+            or any(not isinstance(part, (int, float)) or not isfinite(part) or part < 0 for part in parts)
+            or not parts or sum(parts) <= 0
+            or abs(sum(parts) - route[0]) > route[0] * 0.05):
+        raise ValueError("The route's waypoint distances are incomplete or do not match the route.")
+    if any(
+        not all(isinstance(value, (int, float)) and isfinite(value) for value in point)
+        or not (-90_000_000 <= point[0] <= 90_000_000 and -180_000_000 <= point[1] <= 180_000_000)
+        or point == (0, 0)
+        for point in points
+    ):
+        raise ValueError("The route contains an invalid waypoint location.")
+    total = sum(parts)
+    remaining = total
+    waypoints = []
+    for index, (lat, lon) in enumerate(points):
+        if index:
+            remaining -= parts[index - 1]
+        waypoints.append({
+            "lat": lat / 1_000_000, "lon": lon / 1_000_000,
+            "distance_remaining_km": max(0.0, remaining) * distance_km / total,
+        })
+    return waypoints
 
 
 def sessions_from_backup(path):
