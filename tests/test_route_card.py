@@ -1,5 +1,6 @@
 from datetime import datetime, time
 import json
+import re
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -63,6 +64,14 @@ def test_elapsed_time_does_not_wrap_at_24_hours():
     assert card_faces(timetable, [])[0][-1]["time"] == "30:00"
 
 
+def test_remaining_distance_is_displayed_to_one_decimal_place():
+    stops = [{"km": 12.34, "label": "Cafe", "minutes": 10}]
+    timetable = Timetable(datetime(2027, 5, 1, 8), stops, 60, 20, 0, drink_breaks=False)
+    html = card_html("Test", 60, card_faces(timetable, []))
+    assert "<td>12</td><td class='togo'>47.7</td>" in html
+    assert timetable.stops[0]["km"] == 12.34
+
+
 def test_faces_split_at_lunch_and_show_distance_left():
     timetable = Timetable(
         datetime(2027, 5, 1, 8),
@@ -77,7 +86,7 @@ def test_faces_split_at_lunch_and_show_distance_left():
     # Only the biggest climb after lunch fits beside the stops, marker and finish.
     assert [row["km"] for row in back] == [70, 100, 120, 150, 180]
     html = card_html("Test", 180, (front, back))
-    assert "<td>70</td><td class='togo'>110.00</td>" in html
+    assert "<td>70</td><td class='togo'>110.0</td>" in html
     assert "<th>Dist</th><th>Left</th>" in html and "<th>Time</th>" in html
     assert "width: 53.98mm" in html and "height: 85.6mm" in html
     assert "border-radius: 3.18mm" in html
@@ -100,9 +109,10 @@ def test_climbs_take_two_lines_and_show_gradient_speed_duration():
     assert (second["climb_length"], second["climb_duration"]) == ("1.0km", "~3m")
     html = card_html("Test", 60, [face])
     assert (
-        "<td>10</td><td class='togo'>50.00<br><em>2.0km</em></td>"
-        "<td class='what'>▲ Hill &amp; Dale<br>5%</td>"
-        "<td>0:30<br><em>~12m</em></td>"
+        "<td>10</td><td class='togo'>50.0</td>"
+        "<td class='what'>▲ 5% <em>2.0km</em></td><td>0:30</td></tr>"
+        "<tr class='climb shaded'><td></td><td colspan='2' class='what'>Hill &amp; Dale</td>"
+        "<td><em>~12m</em></td></tr>"
     ) in html
 
 
@@ -113,8 +123,19 @@ def test_card_that_fits_uses_one_face_with_a_bigger_font():
     assert [row["km"] for row in face] == [0, 10, 50, 60]
     html = card_html("Test", 60, [face])
     assert html.count("<section") == 1 and "1/1" not in html
-    # The wider elapsed and precise remaining-distance columns must stay legible.
-    assert float(html.split("<section style='font-size:")[1].split("mm")[0]) > 2.47
+    # The elapsed and remaining-distance columns must stay legible.
+    assert float(html.split("<section style='font-size:")[1].split("mm")[0]) > 3.72
+
+
+def test_wide_climb_name_fits_across_the_two_columns():
+    timetable = Timetable(datetime(2027, 5, 1, 8), [], 60, 20, 0, drink_breaks=False)
+    name = "W" * 24
+    climbs = [{"km": 10, "length_km": 1.0, "gain_m": 50, "gradient": 5, "name": name}]
+    html = card_html("Test", 60, card_faces(timetable, climbs))
+    font = float(re.search(r"<section style='font-size:([0-9.]+)mm", html).group(1))
+    widths = [float(value) for value in re.findall(r"<col style='width:([0-9.]+)%'>", html)]
+    available = (53.98 - 2.0) * (widths[1] + widths[2]) / 100 - 0.2 * font
+    assert 0.944 * len(name) * font <= available
 
 
 def test_badger_export_orders_all_features_and_uses_elapsed_pace():

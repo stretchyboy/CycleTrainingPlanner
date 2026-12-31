@@ -15,11 +15,12 @@ BRIDGE_METRES = 100
 MIN_CARD_GAIN = 40
 FACE_ROWS = 22
 # Average character widths for Arial, as a fraction of the font size.
-CHAR_EM, BOLD_CHAR_EM, CELL_PADDING_EM = 0.57, 0.62, 0.3
-CARD_WIDTH_MM, CARD_HEIGHT_MM, CARD_PADDING_MM, TITLE_MM = 53.98, 85.6, 1.5, 3.2
+CHAR_EM, BOLD_CHAR_EM, CELL_PADDING_EM = 0.57, 0.62, 0.2
+CARD_WIDTH_MM, CARD_HEIGHT_MM, CARD_PADDING_MM, TITLE_MM = 53.98, 85.6, 1.0, 3.2
 CARD_CORNER_RADIUS_MM = 3.18
 LINE_HEIGHT = 1.2
 COLUMNS = ("Dist", "Left", "What", "Time")
+HEADER_WIDTH_EM = {"Dist": 1.98, "Left": 1.94, "What": 2.55, "Time": 2.42}
 DRINK_BREAK_MINUTES = 5
 MARKER_KM = 50
 MEAL_SEARCH_KM = 25
@@ -177,6 +178,7 @@ def _climb_rows(timetable, climbs, available_lines):
         {
             "km": climb["km"], "what": f"▲ {climb['card_name']}",
             "details": f"{climb['gradient']:.0f}%",
+            "climb_name": climb["card_name"],
             "climb_length": f"{climb['length_km']:.1f}km",
             "climb_duration": f"~{timetable.climb_minutes(climb)}m",
             "time": timetable.elapsed(timetable.arrival(climb["km"])), "stop": False,
@@ -221,21 +223,54 @@ def card_faces(timetable, climbs, turn_km=None, capacity=FACE_ROWS):
 
 
 def _cells(row, distance_km):
-    return (f"{row['km']:.0f}", f"{distance_km - row['km']:.2f}", row["what"], row["time"])
+    what = (
+        f"▲ {row['details']} {row['climb_length']}"
+        if row.get("details") else row["what"]
+    )
+    return (f"{row['km']:.0f}", f"{distance_km - row['km']:.1f}", what, row["time"])
+
+
+def _text_width(text, bold=False):
+    special_widths = {"▲": 1.03, "%": 0.96, "k": 0.55, "m": 0.87, " ": 0.31, ".": 0.31, ":": 0.31}
+    if text and all((char.isascii() and char.isdigit()) or char in special_widths for char in text):
+        return sum(special_widths.get(char, 0.58) for char in text)
+    return len(text) * (BOLD_CHAR_EM if bold else CHAR_EM)
+
+
+def _climb_name_width(name):
+    widths = []
+    for char in name:
+        if char in "W@":
+            width = 1.05
+        elif char in "Mm":
+            width = 0.9
+        elif char == "w" or "A" <= char <= "Z":
+            width = 0.78
+        elif char in " ilI.,:;!'|":
+            width = 0.32
+        elif char in "frt":
+            width = 0.4
+        elif char.isascii():
+            width = 0.62
+        else:
+            width = 1.1
+        widths.append(width)
+    return sum(widths)
 
 
 def _fit(faces, titles, distance_km):
     """The largest font (mm) and column widths (%) at which every face's text fits."""
-    widths = [len(heading) * BOLD_CHAR_EM for heading in COLUMNS]
+    widths = [HEADER_WIDTH_EM[heading] for heading in COLUMNS]
+    name_width = 0
     for row in (row for face in faces for row in face):
         for column, text in enumerate(_cells(row, distance_km)):
             bold = column == 1 or (column == 2 and row["stop"])
-            widths[column] = max(widths[column], len(text) * (BOLD_CHAR_EM if bold else CHAR_EM))
+            widths[column] = max(widths[column], _text_width(text, bold))
         if row.get("details"):
-            widths[2] = max(widths[2], len(row["details"]) * CHAR_EM)
-            widths[1] = max(widths[1], len(row["climb_length"]) * CHAR_EM)
+            name_width = max(name_width, _climb_name_width(row["climb_name"]))
             widths[3] = max(widths[3], len(row["climb_duration"]) * CHAR_EM)
     widths = [width + CELL_PADDING_EM for width in widths]
+    widths[2] += max(0, name_width + CELL_PADDING_EM - widths[1] - widths[2])
     inner_width = CARD_WIDTH_MM - 2 * CARD_PADDING_MM
     inner_height = CARD_HEIGHT_MM - 2 * CARD_PADDING_MM - TITLE_MM
     font = min(
@@ -247,17 +282,25 @@ def _fit(faces, titles, distance_km):
 
 
 def _face(title, rows, distance_km, font, title_font, widths):
-    body = "".join(
-        f"<tr class='{'stop' if row['stop'] else 'climb'}'>"
-        f"<td>{done}</td><td class='togo'>{left}"
-        f"{'<br><em>' + escape(row['climb_length']) + '</em>' if row.get('details') else ''}</td>"
-        f"<td class='what'>{escape(what)}"
-        f"{'<br>' + escape(row['details']) if row.get('details') else ''}</td>"
-        f"<td>{escape(when)}"
-        f"{'<br><em>' + escape(row['climb_duration']) + '</em>' if row.get('details') else ''}</td></tr>"
-        for row in rows
-        for done, left, what, when in [_cells(row, distance_km)]
-    )
+    body = []
+    for index, row in enumerate(rows):
+        done, left, what, when = _cells(row, distance_km)
+        stripe = " shaded" if index % 2 else ""
+        if row.get("details"):
+            what_html = f"▲ {escape(row['details'])} <em>{escape(row['climb_length'])}</em>"
+        else:
+            what_html = escape(what)
+        body.append(
+            f"<tr class='{'stop' if row['stop'] else 'climb'}{stripe}'>"
+            f"<td>{done}</td><td class='togo'>{left}</td>"
+            f"<td class='what'>{what_html}</td><td>{escape(when)}</td></tr>"
+        )
+        if row.get("details"):
+            body.append(
+                f"<tr class='climb{stripe}'><td></td>"
+                f"<td colspan='2' class='what'>{escape(row['climb_name'])}</td>"
+                f"<td><em>{escape(row['climb_duration'])}</em></td></tr>"
+            )
     columns = "".join(f"<col style='width:{width:.1f}%'>" for width in widths)
     headings = "".join(
         f"<th class='what'>{name}</th>" if name == "What" else f"<th>{name}</th>" for name in COLUMNS
@@ -266,7 +309,7 @@ def _face(title, rows, distance_km, font, title_font, widths):
         f"<section style='font-size:{font:.3f}mm'>"
         f"<h2 style='font-size:{title_font:.2f}mm'>{escape(title)}</h2><table>"
         f"<colgroup>{columns}</colgroup><thead><tr>{headings}</tr></thead>"
-        f"<tbody>{body}</tbody></table></section>"
+        f"<tbody>{''.join(body)}</tbody></table></section>"
     )
 
 
@@ -283,7 +326,7 @@ _STYLE = f"""
   text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #000;
   font-size: inherit; line-height: {LINE_HEIGHT}; vertical-align: top; }}
 .route-cards th {{ border-bottom: 0.2mm solid #000; font-weight: bold; }}
-.route-cards tbody tr:nth-child(even) {{ background: #e8e8e8; }}
+.route-cards tbody tr.shaded {{ background: #e8e8e8; }}
 .route-cards .what {{ text-align: left; }}
 .route-cards .togo, .route-cards tr.stop .what {{ font-weight: bold; }}
 .route-cards td em {{ font-style: italic; font-weight: normal; }}

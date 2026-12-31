@@ -96,10 +96,10 @@ from the prediction; overlapping rides are excluded from whole-ride matching.
 Below the estimate, **Route card** makes a portrait, 53.98 × 85.6 mm
 credit-card sized card with rounded corners in route order. It uses one side if everything fits, otherwise two matching faces:
 turn it over at lunch, or choose another stop. The text is as large as fits. Each
-entry shows km done, km to go (two decimal places), what is there and estimated
+entry shows km done, km to go (one decimal place), what is there and estimated
 elapsed time since the start, including earlier stops. Climbs use two lines:
-their length appears in italics under Left, and estimated moving duration
-under Elapsed; the name and gradient appear under What. Where available,
+their gradient and length appear under What, and the name spans Left and What
+on the second line, with estimated moving duration under Time. Where available,
 the duration uses the speed for the climb's average gradient; otherwise it uses
 the route's average pace. The biggest climbs fill the space left by the
 stops. For a route built from sessions, stops of four minutes or more and climbs of at
