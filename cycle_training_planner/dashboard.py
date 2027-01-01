@@ -202,6 +202,11 @@ def _prediction_columns(
     }
 
 
+def _choose_plan_ride_route(source_id):
+    st.session_state["plan_ride_selected_route"] = source_id
+    st.session_state["planner_tabs"] = "Plan Ride"
+
+
 def _show_route_suggestions(
     data_dir,
     plan_id,
@@ -360,6 +365,10 @@ def _show_route_suggestions(
         st.session_state["route_suggestion_result"] = {
             "target_key": target_key,
             "area_label": area["label"],
+            "route_choices": [
+                {"name": item.route.name, "source_id": item.route.source_id}
+                for item in route_suggestions
+            ],
             "route_rows": [
                 {
                     "Route": item.route.name,
@@ -405,6 +414,13 @@ def _show_route_suggestions(
                 hide_index=True,
                 alt="Saved routes ranked by target fit and start proximity, with predicted elapsed times.",
             )
+            for item in result.get("route_choices", []):
+                st.button(
+                    f"Plan this route: {item['name']}",
+                    key=f"plan_suggested_route_{item['source_id']}",
+                    on_click=_choose_plan_ride_route,
+                    args=(item["source_id"],),
+                )
         if result["session_rows"]:
             st.subheader("Recorded sessions you can use as BikeComputer guides")
             st.dataframe(
@@ -1692,11 +1708,11 @@ def show_route_suggestions_page(data_dir, plans_dir, plans):
         st.caption(f"Suggestions use the active plan: {plan_name}.")
 
 
-def show_target_event_page(data_dir, plans_dir, plans):
-    st.header("Target event")
+def show_plan_ride_page(data_dir, plans_dir, plans):
+    st.header("Plan Ride")
     active_id = next((item[0] for item in plans if item[2] == "active"), None)
     if not active_id:
-        st.info("Save and activate a plan in Training plan to estimate its target event.")
+        st.info("Save and activate a plan to use its event route and settings as the default.")
         return
 
     try:
@@ -1716,18 +1732,69 @@ def show_target_event_page(data_dir, plans_dir, plans):
         st.error(f"Could not load the active plan's target event: {exc}")
         return
 
-    excluded_session_ids = {
-        int(item["source_id"])
-        for item in route_data.get("sessions", [])
-        if item.get("source_id") is not None and str(item["source_id"]).isdigit()
+    route_options = {"active": route_data}
+    routes_backup = data_dir / "backup_routes.db"
+    try:
+        if routes_backup.is_file():
+            route_options.update({
+                item.source_id: item
+                for item in routes_from_backup(routes_backup)
+                if item.source_id is not None
+            })
+        else:
+            st.info("Refresh the routes backup in Training plan to choose another saved route.")
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        st.error(f"Could not load saved routes for Plan Ride: {exc}")
+
+    labels = {
+        "active": f"Active plan event — {route.name}",
+        **{
+            source_id: f"{item.name} — {item.distance_km:.1f} km"
+            for source_id, item in route_options.items() if source_id != "active"
+        },
     }
-    source_id = route_data.get("source_id")
-    if route.source == "BikeComputer sessions backup" and source_id and str(source_id).isdigit():
-        excluded_session_ids.add(int(source_id))
+    if st.session_state.get("plan_ride_selected_route") not in route_options:
+        st.session_state["plan_ride_selected_route"] = "active"
+    selected_route_id = st.selectbox(
+        "Route to plan",
+        list(route_options),
+        format_func=labels.get,
+        key="plan_ride_selected_route",
+    )
+    active_route = selected_route_id == "active"
+    if active_route:
+        route_data = route_options["active"]
+        route = Route(
+            name=route_data["name"], distance_km=route_data["distance_km"],
+            ascent_m=route_data["ascent_m"], source=route_data["source"],
+            source_id=route_data.get("source_id"),
+        )
+        ride_payload = payload
+        ride_plan_id = active_id
+        excluded_session_ids = {
+            int(item["source_id"])
+            for item in route_data.get("sessions", [])
+            if item.get("source_id") is not None and str(item["source_id"]).isdigit()
+        }
+        source_id = route_data.get("source_id")
+        if route.source == "BikeComputer sessions backup" and source_id and str(source_id).isdigit():
+            excluded_session_ids.add(int(source_id))
+    else:
+        route = route_options[selected_route_id]
+        route_data = asdict(route)
+        ride_payload = {
+            **payload,
+            "route": route_data,
+            "settings": {**payload["settings"], "planName": route.name},
+        }
+        ride_plan_id = f"plan-ride-route-{selected_route_id}"
+        excluded_session_ids = set()
+
     ascent_text = f"{route.ascent_m:.0f} m" if route.ascent_m is not None else "ascent unavailable"
     st.caption(
-        f"Using the active plan {plan_name}: {route.name} · {route.distance_km:.1f} km · "
-        f"{ascent_text} · event date {event_date}."
+        f"{'Active plan ' + plan_name if active_route else 'Selected saved route'}: "
+        f"{route.name} · {route.distance_km:.1f} km · {ascent_text} · event date {event_date}. "
+        "Planning another route does not change the active training plan."
     )
     # The profile sets the pace, so it is built first but shown below the estimate.
     estimate_area = st.container()
@@ -1744,8 +1811,8 @@ def show_target_event_page(data_dir, plans_dir, plans):
             speed,
         )
     if prediction is not None:
-        _show_route_card(data_dir, active_id, payload, route, prediction, climbs)
-    elif route_data.get("sessions"):
+        _show_route_card(data_dir, ride_plan_id, ride_payload, route, prediction, climbs)
+    elif active_route and route_data.get("sessions"):
         try:
             _, session_climbs, _ = _route_recorded_features(data_dir, route_data["sessions"])
             _show_route_climb_names(data_dir, route, session_climbs, "active_sessions")

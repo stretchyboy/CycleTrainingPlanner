@@ -16,7 +16,7 @@ from cycle_training_planner import Plan
 from cycle_training_planner.dashboard import (
     _route_recorded_features, _show_route_climb_names, _show_route_profile,
     show_compare_climbs_page, show_dashboard, show_recent_climbs_page, show_route_suggestions_page,
-    show_target_event_page,
+    show_plan_ride_page,
 )
 from cycle_training_planner.drive import drive_service, refresh_routes_backup, refresh_sessions_backup, tasks_service
 from cycle_training_planner.plan_builder import (
@@ -190,11 +190,11 @@ with st.sidebar:
 credentials_json = credentials_file.getvalue() if credentials_file else None
 (
     recent_rides_tab, recent_climbs_tab, compare_climbs_tab,
-    suggest_ride_tab, target_event_tab, plan_tab,
+    suggest_ride_tab, plan_ride_tab, plan_tab,
 ) = st.tabs(
     [
         "Recent rides", "Recent climbs", "Compare climbs",
-        "Suggest a ride", "Target event", "Training plan",
+        "Suggest a ride", "Plan Ride", "Training plan",
     ],
     on_change="rerun",
     key="planner_tabs",
@@ -211,9 +211,9 @@ if compare_climbs_tab.open:
 if suggest_ride_tab.open:
     with suggest_ride_tab:
         show_route_suggestions_page(DATA_DIR, PLANS_DIR, plans)
-if target_event_tab.open:
-    with target_event_tab:
-        show_target_event_page(DATA_DIR, PLANS_DIR, plans)
+if plan_ride_tab.open:
+    with plan_ride_tab:
+        show_plan_ride_page(DATA_DIR, PLANS_DIR, plans)
 
 with plan_tab:
     loaded = st.session_state.get("loaded_plan")
@@ -401,7 +401,7 @@ with plan_tab:
                             st.error(f"Could not load climbs from the selected rides: {exc}")
     st.header("2. Plan settings")
     st.caption(
-        "Distances are in kilometres. The target-event estimate is in the Target event tab; "
+        "Distances are in kilometres. The ride estimate is in the Plan Ride tab; "
         "the existing planner's reduced-week calculations are retained."
     )
     st.caption(

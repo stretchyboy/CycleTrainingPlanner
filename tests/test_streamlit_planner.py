@@ -1856,3 +1856,8 @@ def test_daily_dashboard_suggests_a_confirmed_nearby_route(tmp_path, monkeypatch
     )
     assert (guide_table["Estimated elapsed time"] != "Unavailable").all()
     assert (guide_table["Break basis"] != "Unavailable").all()
+    next(button for button in app.button if button.label == "Plan this route: Matching route").click().run()
+    assert not app.exception
+    assert app.session_state["planner_tabs"] == "Plan Ride"
+    assert app.session_state["plan_ride_selected_route"] == "1"
+    assert any("Matching route ·" in item.value for item in app.caption)

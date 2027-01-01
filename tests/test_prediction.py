@@ -9,7 +9,7 @@ from streamlit.testing.v1 import AppTest
 from cycle_training_planner import Plan
 from cycle_training_planner.prediction import predict_elapsed_time
 from cycle_training_planner.progress import Ride
-from cycle_training_planner.storage import save_plan
+from cycle_training_planner.storage import load_default_plan, save_plan
 
 
 def ride(source_id, category, days_ago, distance_km, ascent_m, elapsed_hours, today):
@@ -229,7 +229,7 @@ def test_prediction_needs_completed_speed_records():
     ) is None
 
 
-def test_target_event_tab_shows_an_elapsed_estimate_when_gradient_tracks_are_unavailable(
+def test_plan_ride_shows_estimate_and_can_choose_another_saved_route(
     tmp_path, monkeypatch,
 ):
     data = tmp_path / "data" / "cycle-training-planner"
@@ -237,6 +237,8 @@ def test_target_event_tab_shows_an_elapsed_estimate_when_gradient_tracks_are_una
     with sqlite3.connect(data / "backup_routes.db") as db:
         db.execute("CREATE TABLE routes (_id INTEGER, title TEXT, distance FLOAT, elevation INTEGER)")
         db.execute("INSERT INTO routes VALUES (1, 'Audax route', 100, 1000)")
+        db.execute("INSERT INTO routes VALUES (2, 'Short training audax', 60, 500)")
+        db.execute("CREATE TABLE route_points (_id INTEGER, route_id INTEGER, lat INTEGER, lon INTEGER)")
     with sqlite3.connect(data / "backuped_sessions.db") as db:
         db.execute("CREATE TABLE tabs (tab_index INTEGER, title TEXT)")
         db.execute("INSERT INTO tabs VALUES (0, 'Training')")
@@ -287,7 +289,7 @@ def test_target_event_tab_shows_an_elapsed_estimate_when_gradient_tracks_are_una
     app = AppTest.from_file(
         str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30,
     )
-    app.session_state["planner_tabs"] = "Target event"
+    app.session_state["planner_tabs"] = "Plan Ride"
     app.run()
 
     assert not app.exception
@@ -296,6 +298,17 @@ def test_target_event_tab_shows_an_elapsed_estimate_when_gradient_tracks_are_una
     assert "Estimated moving time" in metrics
     assert "Break and meal allowance" in metrics
     assert any("GPS gradient data is unavailable" in item.value for item in app.warning)
+    route_selector = next(field for field in app.selectbox if field.label == "Route to plan")
+    assert route_selector.value == "active"
+    route_selector.set_value("2").run()
+    assert not app.exception
+    assert any("Short training audax · 60.0 km" in item.value for item in app.caption)
+    next(button for button in app.button if button.label == "Save and update card").click().run()
+    assert not app.exception
+    assert (data / "route-card-plan-ride-route-2.yaml").is_file()
+    assert list(data.glob("route-card-*.yaml")) == [data / "route-card-plan-ride-route-2.yaml"]
+    assert load_default_plan(tmp_path / "plans")["route"]["name"] == "Audax route"
+    next(field for field in app.selectbox if field.label == "Route to plan").set_value("active").run()
     lunch_input = next(
         field for field in app.number_input
         if field.label == "Lunch stop length (minutes)"

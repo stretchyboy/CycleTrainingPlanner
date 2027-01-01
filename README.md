@@ -23,18 +23,18 @@ These screenshots use synthetic sample rides and an example plan.
 
 ![Recent climbs showing a comparison of speeds at different gradients](docs/screenshots/recent-climbs.png)
 
-![Target event showing an estimated finish time and route card settings](docs/screenshots/target-event.png)
+![Plan Ride showing an estimated finish time and route card settings](docs/screenshots/target-event.png)
 
 ## Streamlit app
 
 The app separates work into **Recent rides**, **Recent climbs**, **Compare
-climbs**, **Suggest a ride**, **Target event**, and **Training plan** tabs. Ride refresh, review,
+climbs**, **Suggest a ride**, **Plan Ride**, and **Training plan** tabs. Ride refresh, review,
 Calendar sync and completion of met Google Tasks stay with Recent rides;
 active-plan task sync stays with Training plan. Create a plan for an event
 route or date in Training plan. Choose a route or recorded session from the
 BikeComputer backups in Google Drive, or upload a GPX route. The app supports
-multiple drafts and one active plan. Target event estimates use the active
-saved plan.
+multiple drafts and one active plan. Plan Ride defaults to that plan's event
+and can also use any saved BikeComputer route from the routes backup.
 
 With Python 3.10 or later:
 
@@ -62,8 +62,12 @@ flagged but their distances are not deduplicated; ascent is incomplete if any
 selected session lacks it. The saved plan retains the selected session
 details. This uses session summaries, not GPS tracks.
 
-The **Target event** tab shows an estimated elapsed finish time for the active
-saved plan's route. When a terrain profile and enough gradient-speed data are
+The **Plan Ride** tab shows an estimated elapsed finish time for the selected
+route, defaulting to the active saved plan's event. Select another saved
+BikeComputer route to try a shorter or different ride; this does not change
+the active training plan. Route-card stops are kept separately for each route.
+From **Suggest a ride**, **Plan this route** opens Plan Ride with that saved
+route selected. When a terrain profile and enough gradient-speed data are
 available, it estimates the pace hill by hill, using your upper-quartile speed
 for each gradient over the last 90 days after removing outlier rides. Each
 gradient band needs at least three rides; where a band has too little data, the
@@ -104,7 +108,7 @@ the duration uses the speed for the climb's average gradient; otherwise it uses
 the route's average pace. The biggest climbs fill the space left by the
 stops. For a route built from sessions, stops of four minutes or more and climbs of at
 least 40 m come from the recordings; lunch and tea are added or lengthened.
-Name a climb from the active route on Target event, or expand **Name climbs
+Name a climb from the active route on Plan Ride, or expand **Name climbs
 on this route** when editing a plan. **Suggest climb name** sends the selected
 summit's coordinates to the public Overpass API and suggests a nearby named
 OpenStreetMap feature; review and edit it before saving. Map data © OpenStreetMap
@@ -120,7 +124,12 @@ route distance remaining are saved, not the
 waypoint number. Editing the distance manually removes that location. Times use the estimate's moving pace, the
 listed stops and a five-minute drink break each hour. Download the HTML file,
 print at 100% (actual size), cut round it and, if it has two faces, fold down the
-middle. **Download route data (JSON)** produces a compact `audax_routes.json`
+middle. The **Plan Ride** tab defaults to the active plan's event route, and can
+also use any saved BikeComputer route from the routes backup. Using another
+route does not change the active training plan; route-card stops are kept
+separately for each saved route. From **Suggest a ride**, **Plan this route**
+opens Plan Ride with a saved-route suggestion selected.
+**Download route data (JSON)** produces a compact `audax_routes.json`
 for the audax-e-ink app. Where GPS geometry is available, each route includes
 `track`: ordered points with cumulative `km`, `lat`, `lon`, and optional `ele`
 (metres). Points are spaced approximately 150 m apart, with a larger interval
