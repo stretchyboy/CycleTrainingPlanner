@@ -256,7 +256,9 @@ def _cells(row, distance_km):
 
 
 def _text_width(text, bold=False):
-    special_widths = {"▲": 1.03, "%": 0.96, "k": 0.55, "m": 0.87, " ": 0.31, ".": 0.31, ":": 0.31}
+    special_widths = {
+        "▲": 1.03, "%": 0.96, "k": 0.55, "m": 0.87, "~": 0.62, " ": 0.31, ".": 0.31, ":": 0.31,
+    }
     if text and all((char.isascii() and char.isdigit()) or char in special_widths for char in text):
         return sum(special_widths.get(char, 0.58) for char in text)
     return len(text) * (BOLD_CHAR_EM if bold else CHAR_EM)
@@ -295,7 +297,7 @@ def _fit(faces, titles, distance_km):
             widths[column] = max(widths[column], _text_width(text, bold))
         if row.get("details"):
             name_width = max(name_width, _climb_name_width(row["climb_name"]))
-            widths[3] = max(widths[3], len(row["climb_duration"]) * CHAR_EM)
+            widths[3] = max(widths[3], _text_width(row["climb_duration"]) + 0.1)
     widths = [width + CELL_PADDING_EM for width in widths]
     widths[2] += max(0, name_width + CELL_PADDING_EM - widths[1] - widths[2])
     inner_width = CARD_WIDTH_MM - 2 * CARD_PADDING_MM

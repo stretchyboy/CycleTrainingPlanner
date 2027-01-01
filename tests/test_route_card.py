@@ -118,6 +118,21 @@ def test_climbs_take_two_lines_and_show_gradient_speed_duration():
     ) in html
 
 
+@pytest.mark.parametrize("minutes", [8, 10, 100])
+def test_time_column_fits_italic_climb_duration(minutes):
+    timetable = Timetable(datetime(2027, 5, 1, 8), [], 60, 20, 0, drink_breaks=False)
+    climbs = [{
+        "km": 10, "length_km": 1.0, "gain_m": 50, "gradient": 5, "speed_kph": 60 / minutes,
+    }]
+    html = card_html("Test", 60, card_faces(timetable, climbs))
+    font = float(re.search(r"<section style='font-size:([0-9.]+)mm", html).group(1))
+    widths = [float(value) for value in re.findall(r"<col style='width:([0-9.]+)%'>", html)]
+    available = (53.98 - 2.0 - 0.4) * widths[3] / 100 - 0.2 * font
+    estimated_italic_width = (0.6 + 0.56 * len(str(minutes)) + 0.85 + 0.05) * font
+    assert f"<em>~{minutes}m</em>" in html
+    assert available >= estimated_italic_width
+
+
 def test_card_that_fits_uses_one_face_with_a_bigger_font():
     timetable = Timetable(datetime(2027, 5, 1, 8), [], 60, 20, 0, drink_breaks=False)
     climbs = [{"km": 10, "length_km": 1.0, "gain_m": 50, "gradient": 5}]
