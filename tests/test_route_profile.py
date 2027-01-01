@@ -1,7 +1,8 @@
 import gzip
 
 from cycle_training_planner.route_profile import (
-    band_speeds, build_profile, hilly_speed_kph, needed_tiles, profile_climbs, speed_for_gradient,
+    band_speeds, build_profile, densify, hilly_speed_kph, needed_tiles, profile_climbs,
+    speed_for_gradient,
 )
 
 
@@ -23,6 +24,42 @@ def test_climb_gradient_uses_matching_or_nearest_recorded_band():
     assert speed_for_gradient(5, speeds) == 10
     assert speed_for_gradient(7, speeds) == 10
     assert speed_for_gradient(5, {}) is None
+
+
+def test_densify_ignores_repeated_route_points():
+    points = [(53_480_000, -1_500_000), (53_480_000, -1_500_000),
+              (53_490_000, -1_500_000), (53_490_000, -1_500_000)]
+    dense = densify(points)
+    assert dense == densify([points[0], points[2]])
+    assert all(first[1] < second[1] for first, second in zip(dense, dense[1:]))
+
+
+def test_profile_splits_climbs_at_a_sustained_near_flat_section():
+    heights = (
+        [100 + 3 * i for i in range(21)]
+        + [160, 160, 159.5, 159, 159, 159]
+        + [159 + 3 * i for i in range(1, 21)]
+    )
+    profile = [(i * 50, height, (53_000_000 + i * 450, -1_000_000))
+               for i, height in enumerate(heights)]
+    climbs = profile_climbs(profile, profile[-1][0] / 1000)
+    assert len(climbs) == 2
+    assert climbs[0]["km"] + climbs[0]["length_km"] < climbs[1]["km"] + 0.1
+    assert all(climb["gain_m"] > 45 for climb in climbs)
+
+
+def test_profile_keeps_a_climb_together_over_a_short_dip_or_gentle_ramp():
+    heights = (
+        [100 + 3 * i for i in range(21)]
+        + [159, 158, 158, 159]
+        + [160 + i for i in range(1, 8)]
+        + [167 + 3 * i for i in range(1, 21)]
+    )
+    profile = [(i * 50, height, (53_000_000 + i * 450, -1_000_000))
+               for i, height in enumerate(heights)]
+    climbs = profile_climbs(profile, profile[-1][0] / 1000)
+    assert len(climbs) == 1
+    assert climbs[0]["gain_m"] > 100
 
 
 def test_profile_finds_a_climb_from_terrain_heights(tmp_path):

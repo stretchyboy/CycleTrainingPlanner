@@ -113,7 +113,7 @@ def test_climbs_take_two_lines_and_show_gradient_speed_duration():
     assert (
         "<td>10</td><td class='togo'>50.0</td>"
         "<td class='what'>▲ 5% <em>2.0km</em></td><td>0:30</td></tr>"
-        "<tr class='climb shaded'><td></td><td colspan='2' class='what'>Hill &amp; Dale</td>"
+        "<tr class='climb shaded'><td></td><td colspan='2' class='what'>Hill &amp; Dale (Cat 4)</td>"
         "<td><em>~12m</em></td></tr>"
     ) in html
 
@@ -156,6 +156,7 @@ def test_badger_export_orders_all_features_and_uses_elapsed_pace():
     ]
     assert exported["features"][1]["dist_end"] == 11
     assert exported["features"][1]["estimated_minutes"] == 3
+    assert exported["features"][1]["category"] == "Uncat"
     assert exported["features"][1]["elevation_start"] == 100
     assert exported["features"][1]["elevation_end"] == 150
     assert exported["features"][1]["gradient_max"] == "?"
@@ -203,6 +204,7 @@ def test_badger_features_interpolate_coordinates_and_keep_explicit_waypoints():
     assert (control["lat"], control["lon"]) == (54.000001, -2.000001)
     assert (climb["lat"], climb["lon"], climb["km"], climb["km_remaining"]) == (53.3, -1.3, 30, 10)
     assert (climb["length_km"], climb["gain_m"], climb["avg_gradient_pct"]) == (2, 120, 6)
+    assert climb["category"] == "Cat 4"
     assert (climb["question"], climb["closing_time"]) == ("Which road?", "17:00")
     assert (stop["question"], stop["closing_time"]) == ("", "")
 

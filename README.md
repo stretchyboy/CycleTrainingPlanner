@@ -114,7 +114,11 @@ summit's coordinates to the public Overpass API and suggests a nearby named
 OpenStreetMap feature; review and edit it before saving. Map data © OpenStreetMap
 contributors. Saving adds the climb's GPS line to **Compare climbs**, where it
 can be renamed and matched against recorded rides. Saved names also appear on
-matching route-card climbs. The lookup is not automatic and names may not
+matching route-card climbs. Click and type in the route-climb or saved-climb
+selector to search by name or details; route-climb entries also show their
+position on the route. A saved name is only applied if its matched GPS line
+covers most of the detected climb; the start can be up to 125 m away when the
+rest of the line matches. The lookup is not automatic and names may not
 actually describe the climb.
 Edit the start time, stops and controls, then select **Save and update card**
 (stored in the app data folder). For a BikeComputer route, the Waypoint column
@@ -237,6 +241,7 @@ gradient. Similar profiles can be different hills, or repeats that GPS
 matching missed; they are not necessarily the same route. Candidates are at
 least 250 m long, gain 15 m and average 3% using smoothed elevations. GPS
 matching allows up to 75 m at checkpoints, so nearby roads can be confused.
+A roughly level section of at least 300 m can separate successive climbs.
 Matches and boundaries are approximate; review them before comparing elapsed
 times. Gaps over 30 seconds can split an attempt, and overlapping recordings
 can appear separately. The start GPS kilometre sums valid track points and may

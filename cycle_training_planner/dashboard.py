@@ -24,7 +24,7 @@ from .prediction import (
 )
 from .progress import completed_target_keys, overlapping_rides, rides_from_backup, week_progress
 from .recurring_climbs import (
-    detect_climbs, latest_standing, matching_efforts, recorded_tracks, rolling_medians,
+    climb_category, detect_climbs, latest_standing, matching_efforts, recorded_tracks, rolling_medians,
     similar_climbs,
 )
 from .reporting import bikes_from_backup, weekly_history
@@ -519,6 +519,13 @@ def _show_climb_name_suggestion(reference, name_key, button_key):
                 st.info("No named feature was found near this summit; enter a name instead.")
 
 
+def _climb_choice_label(name, distance_km, gain_m, location=None):
+    distance = f"{distance_km:.2f} km, " if distance_km is not None else ""
+    category = f", {climb_category(distance_km * 1000, gain_m)}" if distance_km is not None else ""
+    label = f"{name} — {distance}{gain_m:.0f} m ascent{category}"
+    return f"{label} · {location}" if location else label
+
+
 def _show_route_climb_names(data_dir, route, climbs, context):
     if not climbs:
         return climbs
@@ -532,10 +539,15 @@ def _show_route_climb_names(data_dir, route, climbs, context):
     st.markdown("#### Name a route climb")
     chosen = st.selectbox(
         "Route climb", range(len(climbs)),
-        format_func=lambda i: (
-            f"{climbs[i].get('name', f'Climb {i + 1}')} — "
-            f"km {climbs[i]['km']:.1f}, {climbs[i]['gain_m']:.0f} m ascent"
+        format_func=lambda i: _climb_choice_label(
+            climbs[i].get("name") or f"Climb {i + 1}",
+            climbs[i].get(
+                "length_km",
+                climbs[i]["reference"].distance_m / 1000 if climbs[i].get("reference") else None,
+            ),
+            climbs[i]["gain_m"], f"at route km {climbs[i]['km']:.1f}",
         ),
+        help="Click and type to search climbs by name or details.",
         key=f"route_climb_{context}_{route.source_id}",
     )
     climb = climbs[chosen]
@@ -621,7 +633,7 @@ def _show_route_profile(data_dir, route, excluded_session_ids, context="active")
             [{"km": metres / 1000, "Height (m)": height} for metres, height, _ in profile[::step]]
         )).mark_area().encode(
             x=alt.X("km:Q", title="Distance (km)"),
-            y=alt.Y("Height (m):Q"),
+            y=alt.Y("Height (m):Q", stack=None),
             tooltip=[alt.Tooltip("km:Q", format=".1f"), alt.Tooltip("Height (m):Q", format=".0f")],
         ),
         width="stretch",
@@ -645,7 +657,8 @@ def _show_route_profile(data_dir, route, excluded_session_ids, context="active")
         table.dataframe(
             pd.DataFrame([
                 {"Name": climb.get("name", ""), "At km": climb["km"], "Length (km)": climb["length_km"],
-                 "Climb (m)": climb["gain_m"], "Gradient (%)": climb["gradient"]}
+                 "Climb (m)": climb["gain_m"], "Gradient (%)": climb["gradient"],
+                 "Category": climb_category(climb["length_km"] * 1000, climb["gain_m"])}
                 for climb in climbs
             ]),
             hide_index=True,
@@ -653,7 +666,7 @@ def _show_route_profile(data_dir, route, excluded_session_ids, context="active")
                 name: st.column_config.NumberColumn(format="%.0f" if name == "Climb (m)" else "%.1f")
                 for name in ("At km", "Length (km)", "Climb (m)", "Gradient (%)")
             },
-            alt="Climbs on the route with names, starting points, length, height gained and gradient.",
+            alt="Route climbs with names, starting points, distance, ascent, gradient and category.",
         )
     return climbs, speed
 
@@ -1136,6 +1149,7 @@ def _climb_result_row(attempt, by_id):
         "Distance (km)": round(attempt.distance_m / 1000, 2),
         "Ascent (m)": round(attempt.gain_m),
         "Average gradient (%)": round(attempt.gain_m * 100 / attempt.distance_m, 1),
+        "Category": climb_category(attempt.distance_m, attempt.gain_m),
         "Elapsed time": f"{seconds // 60}:{seconds % 60:02d}",
         "Speed (km/h)": round(attempt.distance_m * 3600 / attempt.duration_ms, 1),
         "Climbing rate (m/h)": round(attempt.gain_m * 3_600_000 / attempt.duration_ms),
@@ -1233,15 +1247,23 @@ def _show_saved_climbs(saved, saved_path, by_id, backup, backup_version):
                 "Climb": name,
                 "Distance (km)": round(climb.distance_m / 1000, 2),
                 "Ascent (m)": round(climb.gain_m),
+                "Category": climb_category(climb.distance_m, climb.gain_m),
             }
             for name, climb in saved.items()
         ],
-        hide_index=True, alt="Saved climbs with their distance and ascent.",
+        hide_index=True, alt="Saved climbs with their distance, ascent and category.",
     )
     pending_name = st.session_state.pop("renamed_saved_climb", None)
     if pending_name in saved:
         st.session_state["saved_climb_name"] = pending_name
-    name = st.selectbox("Saved climb", list(saved), index=None, key="saved_climb_name")
+    name = st.selectbox(
+        "Saved climb", list(saved), index=None, key="saved_climb_name",
+        format_func=lambda name: _climb_choice_label(
+            name, saved[name].distance_m / 1000, saved[name].gain_m,
+        ),
+        placeholder="Search or choose a saved climb",
+        help="Click and type to search climbs by name or details.",
+    )
     if name is None:
         st.info("Choose a saved climb to search its ride history.")
         return
@@ -1298,7 +1320,8 @@ def _show_climb_in_ride(saved_path, by_id, backup, backup_version):
             f"Climb {index + 1} — after GPS km {climbs[index].points[0].distance_m / 1000:.1f}, "
             f"{climbs[index].distance_m / 1000:.2f} km, "
             f"{climbs[index].gain_m:.0f} m ascent, "
-            f"{climbs[index].gain_m * 100 / climbs[index].distance_m:.1f}% average gradient"
+            f"{climbs[index].gain_m * 100 / climbs[index].distance_m:.1f}% average gradient, "
+            f"{climb_category(climbs[index].distance_m, climbs[index].gain_m)}"
         ),
         index=None,
         key=f"repeat_climb_candidate_{chosen_id}",
@@ -1348,6 +1371,7 @@ def show_repeated_climbs(rides, backup):
         "Detected climbs are at least 250 m long, gain at least 15 m, and average "
         "at least 3% using smoothed elevation."
     )
+    st.caption("Categories are Strava-style estimates based on net gain; Uncat means uncategorised.")
     dated = [ride for ride in rides if ride.start is not None and ride.start.date() <= date.today()]
     if not dated:
         st.info("No dated rides are available for climb comparisons.")

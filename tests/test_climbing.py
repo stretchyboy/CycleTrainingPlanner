@@ -12,12 +12,27 @@ from cycle_training_planner.climbing import (
     climb_sections, climbing_chart_rows, compare_climbing, comparison_periods, gradient_band,
 )
 from cycle_training_planner.recurring_climbs import (
-    Climb, TrackPoint, detect_climbs, latest_standing, matching_efforts, recorded_tracks, rolling_medians,
+    Climb, TrackPoint, climb_category, detect_climbs, latest_standing, matching_efforts, recorded_tracks, rolling_medians,
     similar_climbs,
 )
 from cycle_training_planner.saved_climbs import (
     load_saved_climbs, named_route_climbs, rename_climb, save_climb, suggest_climb_name,
 )
+
+
+@pytest.mark.parametrize(("gain", "expected"), [
+    (80, "Uncat"), (80.01, "Cat 4"), (160, "Cat 4"), (160.01, "Cat 3"),
+    (320, "Cat 3"), (320.01, "Cat 2"), (640, "Cat 2"), (640.01, "Cat 1"),
+    (800, "Cat 1"), (800.01, "HC"),
+])
+def test_climb_categories_use_strict_score_thresholds(gain, expected):
+    assert climb_category(2000, gain) == expected
+
+
+def test_climb_category_uses_net_gain_not_length_or_rounded_gradient():
+    assert climb_category(2000, 100) == climb_category(4000, 100) == "Cat 4"
+    assert climb_category(2000, 79.99) == "Uncat"
+    assert climb_category(0, 100) == "Uncat"
 
 
 def route_reference():
@@ -52,6 +67,37 @@ def test_route_reference_is_saved_matched_and_renamed(tmp_path):
     assert "name" not in named_route_climbs([{"reference": reverse}], load_saved_climbs(path))[0]
 
 
+def test_saved_name_is_not_applied_to_a_much_longer_detected_climb():
+    reference = route_reference()
+    before = tuple(
+        TrackPoint(point.latitude - 3_000, point.longitude, point.elevation - 36,
+                   point.time_ms, point.distance_m - 300)
+        for point in reference.points[:-1]
+    )
+    combined = Climb(0, before + reference.points)
+    result = named_route_climbs([{"reference": combined}], {"Grenoside": reference})
+    assert "name" not in result[0]
+    assert named_route_climbs([{"reference": reference}], {"Grenoside": reference})[0]["name"] == "Grenoside"
+
+
+def test_route_name_allows_a_different_start_only_when_remaining_line_matches():
+    saved = Climb(0, tuple(
+        TrackPoint(53_000_000 + i * 450, -1_000_000, 100 + i * 3, 0, i * 50)
+        for i in range(21)
+    ))
+    route = Climb(0, tuple(
+        TrackPoint(point.latitude, point.longitude + max(0, 1600 - i * 400),
+                   point.elevation, 0, point.distance_m)
+        for i, point in enumerate(saved.points)
+    ))
+    other_road = Climb(0, tuple(
+        TrackPoint(point.latitude, point.longitude + 1600, point.elevation, 0, point.distance_m)
+        for point in saved.points
+    ))
+    assert named_route_climbs([{"reference": route}], {"Fox Hill": saved})[0]["name"] == "Fox Hill"
+    assert "name" not in named_route_climbs([{"reference": other_road}], {"Fox Hill": saved})[0]
+
+
 def test_suggest_climb_name_prefers_nearby_peak_and_handles_no_result():
     peak = {"tags": {"name": "Hill", "natural": "peak"}, "lat": 53.0031, "lon": -1}
     road = {"tags": {"name": "Road", "highway": "residential"}, "center": {"lat": 53.003, "lon": -1}}
@@ -84,6 +130,8 @@ def test_route_name_suggestion_requires_click_and_can_be_edited_and_saved(tmp_pa
     with patch("cycle_training_planner.dashboard.suggest_climb_name", return_value="Suggested") as suggest:
         app = AppTest.from_function(route_name_app, args=(str(tmp_path),), default_timeout=30).run()
         assert not app.exception
+        assert app.selectbox[0].options == ["Climb 1 — 0.30 km, 36 m ascent, Uncat · at route km 2.0"]
+        assert "type to search" in app.selectbox[0].proto.help
         suggest.assert_not_called()
         next(button for button in app.button if button.label == "Suggest climb name").click().run()
         assert not app.exception
@@ -93,6 +141,41 @@ def test_route_name_suggestion_requires_click_and_can_be_edited_and_saved(tmp_pa
         assert not app.exception
         assert "My climb" in load_saved_climbs(tmp_path / "saved-climbs.yaml")
         assert any("My climb" in message.value for message in app.success)
+
+
+def repeated_route_climbs_app(data_dir):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from cycle_training_planner.dashboard import _show_route_climb_names
+    from cycle_training_planner.recurring_climbs import Climb, TrackPoint
+
+    reference = Climb(0, tuple(
+        TrackPoint(53_000_000 + i * 250, -1_000_000, 100 + i * 3, 0, i * 25)
+        for i in range(13)
+    ))
+    _show_route_climb_names(
+        Path(data_dir), SimpleNamespace(source_id="123"),
+        [
+            {"reference": reference, "km": 2.0, "gain_m": 36},
+            {"reference": reference, "km": 12.0, "gain_m": 36},
+            {"km": 20.0, "gain_m": 40},
+        ],
+        "test",
+    )
+
+
+def test_route_climb_selector_distinguishes_repeated_names_and_missing_geometry(tmp_path):
+    save_climb(tmp_path / "saved-climbs.yaml", "Grenoside", route_reference())
+    app = AppTest.from_function(repeated_route_climbs_app, args=(str(tmp_path),), default_timeout=30).run()
+    assert not app.exception
+    assert app.selectbox[0].options == [
+        "Grenoside — 0.30 km, 36 m ascent, Uncat · at route km 2.0",
+        "Grenoside — 0.30 km, 36 m ascent, Uncat · at route km 12.0",
+        "Climb 3 — 40 m ascent · at route km 20.0",
+    ]
+    app.selectbox[0].select(2).run()
+    assert not app.exception
+    assert any("no GPS line" in message.value for message in app.info)
 
 
 def route_profile_app(data_dir):
@@ -126,6 +209,13 @@ def test_elevation_profile_table_shows_saved_and_new_climb_names(tmp_path):
         app = AppTest.from_function(route_profile_app, args=(str(tmp_path),), default_timeout=30).run()
         assert not app.exception
         assert list(app.dataframe[0].value["Name"]) == ["First hill", ""]
+        assert list(app.dataframe[0].value["Category"]) == ["Uncat", "Uncat"]
+        chart_spec = json.loads(app.get("vega_lite_chart")[0].proto.spec)
+        assert chart_spec["encoding"]["y"]["stack"] is None
+        assert app.selectbox[0].options == [
+            "First hill — 0.30 km, 36 m ascent, Uncat · at route km 0.0",
+            "Climb 2 — 0.30 km, 36 m ascent, Uncat · at route km 0.1",
+        ]
         app.selectbox[0].select(1).run()
         assert not app.exception
         app.text_input[0].input("Second hill")
@@ -158,6 +248,8 @@ def test_saved_route_climb_can_be_renamed_in_compare_climbs(tmp_path):
         app = AppTest.from_function(saved_route_climb_app, args=(str(tmp_path),), default_timeout=30).run()
         assert not app.exception
         assert app.selectbox[0].value is None
+        assert app.selectbox[0].options == ["Old — 0.30 km, 36 m ascent, Uncat"]
+        assert "type to search" in app.selectbox[0].proto.help
         matches.assert_not_called()
         tracks.assert_not_called()
         results.assert_not_called()

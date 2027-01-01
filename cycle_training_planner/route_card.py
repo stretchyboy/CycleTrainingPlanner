@@ -6,7 +6,7 @@ import json
 from math import ceil
 
 from .prediction import _moving_hours
-from .recurring_climbs import _point_distance, detect_climbs
+from .recurring_climbs import _point_distance, climb_category, detect_climbs
 from .route_geometry import point_at_km, simplify_distances
 
 
@@ -201,7 +201,9 @@ def _climb_rows(timetable, climbs, available_lines):
         {
             "km": climb["km"], "what": f"▲ {climb['card_name']}",
             "details": f"{climb['gradient']:.0f}%",
-            "climb_name": climb["card_name"],
+            "climb_name": (
+                f"{climb['card_name']} ({climb_category(climb['length_km'] * 1000, climb['gain_m'])})"
+            ),
             "climb_length": f"{climb['length_km']:.1f}km",
             "climb_duration": f"~{timetable.climb_minutes(climb)}m",
             "time": timetable.elapsed(timetable.arrival(climb["km"])), "stop": False,
@@ -408,6 +410,7 @@ def badger_route_json(route, timetable, climbs, track=()):
             "length_km": round(climb["length_km"], 3),
             "gain_m": round(climb["gain_m"], 1),
             "avg_gradient_pct": round(climb["gradient"], 1),
+            "category": climb_category(climb["length_km"] * 1000, climb["gain_m"]),
             "estimated_minutes": timetable.climb_minutes(climb),
             **metadata(climb),
         }

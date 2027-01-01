@@ -13,6 +13,10 @@ from .recurring_climbs import Climb, TrackPoint, matching_efforts
 from .storage import _read_yaml, _write_yaml
 
 
+ROUTE_NAME_START_TOLERANCE_METRES = 125
+ROUTE_NAME_MIN_COVERAGE = 0.8
+
+
 def load_saved_climbs(path):
     path = Path(path)
     if not path.exists():
@@ -70,7 +74,10 @@ def named_route_climbs(climbs, saved):
         if reference:
             track = tuple(replace(point, time_ms=index + 1) for index, point in enumerate(reference.points))
             for name, existing in saved.items():
-                if matching_efforts(existing, {0: [track]}):
+                matches = matching_efforts(
+                    existing, {0: [track]}, start_tolerance=ROUTE_NAME_START_TOLERANCE_METRES,
+                )
+                if any(match.distance_m >= reference.distance_m * ROUTE_NAME_MIN_COVERAGE for match in matches):
                     item["name"] = name
                     break
         result.append(item)

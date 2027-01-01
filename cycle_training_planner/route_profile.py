@@ -39,6 +39,8 @@ def densify(points):
     dense = [(points[0], 0.0)]
     for first, second in zip(points, points[1:]):
         length = _distance_metres(first, second)
+        if length == 0:
+            continue
         count = int(length // STEP_METRES) + 1
         start = dense[-1][1]
         dense.extend(

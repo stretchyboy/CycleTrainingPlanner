@@ -16,8 +16,22 @@ MIN_CLIMB_GAIN = 15
 MIN_CLIMB_GRADIENT = 3
 DESCENT_TOLERANCE_METRES = 8
 FLAT_TOLERANCE_METRES = 400
+PLATEAU_METRES = 300
+PLATEAU_ELEVATION_RANGE_METRES = 3
 SIMILAR_LENGTH_FRACTION = 0.25
 SIMILAR_GRADIENT_POINTS = 2
+
+
+def climb_category(distance_m, gain_m):
+    """Return a Strava-style category from unrounded net elevation gain."""
+    if distance_m <= 0:
+        return "Uncat"
+    score = gain_m * 100
+    for threshold, category in ((80000, "HC"), (64000, "Cat 1"), (32000, "Cat 2"),
+                                (16000, "Cat 3"), (8000, "Cat 4")):
+        if score > threshold:
+            return category
+    return "Uncat"
 
 
 @dataclass(frozen=True)
@@ -123,13 +137,17 @@ def detect_climbs(session_id, chunks):
             median(point.elevation for point in points[max(0, index - 1):index + 2])
             for index in range(len(points))
         ]
+        distances = [point.distance_m for point in points]
         start = peak = 0
 
-        def append_climb(first, last):
+        def is_climb(first, last):
             length = points[last].distance_m - points[first].distance_m
             gain = elevations[last] - elevations[first]
-            if (length >= MIN_CLIMB_METRES and gain >= MIN_CLIMB_GAIN
-                    and gain * 100 / length >= MIN_CLIMB_GRADIENT):
+            return (length >= MIN_CLIMB_METRES and gain >= MIN_CLIMB_GAIN
+                    and gain * 100 / length >= MIN_CLIMB_GRADIENT)
+
+        def append_climb(first, last):
+            if is_climb(first, last):
                 climbs.append(Climb(session_id, tuple(points[first:last + 1])))
 
         for index in range(1, len(points)):
@@ -143,11 +161,18 @@ def detect_climbs(session_id, chunks):
             ):
                 append_climb(start, peak)
                 start = peak = index
+            window_start = bisect_right(distances, distances[index] - PLATEAU_METRES, 0, index) - 1
+            if window_start > start and is_climb(start, peak):
+                window = elevations[window_start:index + 1]
+                if max(window) - min(window) <= PLATEAU_ELEVATION_RANGE_METRES:
+                    append_climb(start, peak)
+                    start = min(range(peak, index + 1), key=elevations.__getitem__)
+                    peak = max(range(start, index + 1), key=elevations.__getitem__)
         append_climb(start, peak)
     return climbs
 
 
-def matching_efforts(reference, tracks):
+def matching_efforts(reference, tracks, *, start_tolerance=MATCH_METRES):
     reference_points = reference.points
     reference_length = reference.distance_m
     if reference_length <= 0:
@@ -166,13 +191,13 @@ def matching_efforts(reference, tracks):
             distances = [point.distance_m for point in points]
             index = 0
             while index < len(points):
-                if _point_distance(points[index], reference_points[0]) > MATCH_METRES:
+                if _point_distance(points[index], reference_points[0]) > start_tolerance:
                     index += 1
                     continue
                 start = index
                 while index + 1 < len(points) and _point_distance(
                     points[index + 1], reference_points[0]
-                ) <= MATCH_METRES:
+                ) <= start_tolerance:
                     index += 1
                     if _point_distance(points[index], reference_points[0]) < _point_distance(
                         points[start], reference_points[0]
