@@ -38,8 +38,9 @@ from .route_suggestions import (
 )
 from .route_card import (
     FACE_ROWS, Timetable, badger_route_json, card_faces, card_html, default_stops, event_features,
-    face_line_count, printable_document, turn_stop,
+    face_line_count, printable_document, recorded_route_track, turn_stop,
 )
+from .route_geometry import simplify_track
 from .route_card_settings import load_card_settings, save_card_settings
 from .route_profile import (
     band_speeds, build_profile, download_tiles, hilly_speed_kph, needed_tiles, profile_climbs,
@@ -812,6 +813,29 @@ def _show_route_card(data_dir, plan_id, payload, route, prediction, route_climbs
         st.session_state["route_card_revision"] = revision + 1
         st.rerun()
 
+    track = payload["route"].get("track", [])
+    try:
+        if sessions:
+            backup = data_dir / "backuped_sessions.db"
+            stat = backup.stat()
+            ids = tuple(sorted(int(item["source_id"]) for item in sessions))
+            tracks = cached_recorded_tracks(str(backup), (stat.st_ino, stat.st_size, stat.st_mtime_ns), ids)
+            track = recorded_route_track(tracks, sessions)
+        elif (payload["route"].get("source") == "BikeComputer routes backup"
+              and payload["route"].get("source_id") and routes_backup.is_file()):
+            points = route_points(routes_backup, payload["route"]["source_id"])
+            track = simplify_track(
+                [(lat / 1_000_000, lon / 1_000_000, None) for lat, lon in points],
+                route.distance_km, check_distance=True,
+            )
+            if not track:
+                st.info("The routes backup has no usable GPS line for this route.")
+        elif payload["route"].get("source") == "GPX upload" and not track:
+            st.info("This plan has no GPX line saved. Re-upload a continuous GPX to include it in the download.")
+    except (OSError, TypeError, ValueError, sqlite3.Error) as exc:
+        st.warning(f"Could not include the route line in the JSON export: {exc}")
+        track = []
+
     event_date = date.fromisoformat(payload["settings"]["event_date"])
     timetable = Timetable(
         datetime.combine(event_date, start_time), stops, route.distance_km,
@@ -832,9 +856,9 @@ def _show_route_card(data_dir, plan_id, payload, route, prediction, route_climbs
     )
     st.download_button(
         "Download route data (JSON)",
-        badger_route_json(route, timetable, climbs),
+        badger_route_json(route, timetable, climbs, track),
         file_name="audax_routes.json", mime="application/json", icon=":material/data_object:",
-        help="Compact audax-e-ink format; includes stops and climbs but not the route trace.",
+        help="Compact audax-e-ink format with stops, climbs and available route geometry.",
     )
     st.caption(
         "Open the file in a browser and print at 100% (actual size). Cut round the outer edge"

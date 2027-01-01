@@ -7,6 +7,7 @@ from math import ceil
 
 from .prediction import _moving_hours
 from .recurring_climbs import _point_distance, detect_climbs
+from .route_geometry import point_at_km, simplify_distances
 
 
 RECORDED_STOP_MINUTES = 4
@@ -70,6 +71,27 @@ def event_features(tracks, sessions):
                     })
         offset_km += session["distance_km"]
     return stops, climbs
+
+
+def recorded_route_track(tracks, sessions):
+    """Build a continuous line using the same per-session distance scale as event_features."""
+    points, offset = [], 0.0
+    for session in sorted(sessions, key=lambda item: item["start_ms"] or 0):
+        chunks = tracks.get(int(session["source_id"]), [])
+        if not chunks or chunks[-1][-1].distance_m <= 0:
+            raise ValueError("A selected ride has no usable GPS track.")
+        for chunk in chunks:
+            if points and _point_distance(points[-1][1], chunk[0]) > BRIDGE_METRES:
+                raise ValueError("The selected rides have disconnected GPS tracks.")
+            points.extend(
+                (offset + point.distance_m / chunks[-1][-1].distance_m * session["distance_km"], point)
+                for point in chunk
+            )
+        offset += session["distance_km"]
+    return simplify_distances([
+        (km, point.latitude / 1_000_000, point.longitude / 1_000_000, point.elevation)
+        for km, point in points
+    ])
 
 
 def default_stops(recorded, distance_km, lunch_minutes):
@@ -348,17 +370,33 @@ def card_html(title, distance_km, faces):
     return f"<style>{_STYLE}</style><div class='route-cards'>{sections}</div>"
 
 
-def badger_route_json(route, timetable, climbs):
+def badger_route_json(route, timetable, climbs, track=()):
     """Export the feature format consumed by the Badger 2040 audax app."""
     features = []
+
+    def metadata(item):
+        km = item["km"]
+        result = {
+            "km": round(km, 3), "km_remaining": round(max(0, route.distance_km - km), 3),
+            "question": item.get("question") or "", "closing_time": item.get("closing_time") or "",
+        }
+        coordinates = (
+            (item["lat"], item["lon"])
+            if item.get("lat") is not None and item.get("lon") is not None
+            else point_at_km(track, km)
+        )
+        if coordinates is not None:
+            result.update(lat=coordinates[0], lon=coordinates[1])
+        return result
+
     for stop in timetable.stops:
         feature = {
-            "type": "info", "name": stop["label"] or "Stop", "dist": round(stop["km"], 3),
+            "type": stop.get("type", "info"), "name": stop["label"] or "Stop", "dist": round(stop["km"], 3),
             "description": f"{stop['minutes']} min",
+            **metadata(stop),
         }
         if "distance_remaining_km" in stop:
             feature.update({
-                "lat": stop["lat"], "lon": stop["lon"],
                 "dist_remaining": round(stop["distance_remaining_km"], 3),
             })
         features.append(feature)
@@ -367,6 +405,11 @@ def badger_route_json(route, timetable, climbs):
             "type": "climb", "name": climb.get("name") or f"Climb {index}",
             "dist_start": round(climb["km"], 3),
             "dist_end": round(climb["km"] + climb["length_km"], 3),
+            "length_km": round(climb["length_km"], 3),
+            "gain_m": round(climb["gain_m"], 1),
+            "avg_gradient_pct": round(climb["gradient"], 1),
+            "estimated_minutes": timetable.climb_minutes(climb),
+            **metadata(climb),
         }
         if "elevation_start" in climb and "elevation_end" in climb:
             feature.update({
@@ -379,12 +422,13 @@ def badger_route_json(route, timetable, climbs):
     features.insert(0, {"type": "start", "name": "Start", "dist": 0})
     features.append({"type": "end", "name": "Finish", "dist": route.distance_km})
     elapsed_hours = (timetable.arrival(route.distance_km) - timetable.start).total_seconds() / 3600
-    return json.dumps({
-        "routes": [{
-            "name": route.name, "length": route.distance_km,
-            "speeds": {"min": route.distance_km / elapsed_hours}, "features": features,
-        }],
-    }, separators=(",", ":"), ensure_ascii=True)
+    exported_route = {
+        "name": route.name, "length": route.distance_km,
+        "speeds": {"min": route.distance_km / elapsed_hours}, "features": features,
+    }
+    if track:
+        exported_route["track"] = track
+    return json.dumps({"routes": [exported_route]}, separators=(",", ":"), ensure_ascii=True)
 
 
 def printable_document(card):

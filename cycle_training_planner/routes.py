@@ -8,6 +8,8 @@ from typing import Optional
 import gpxpy
 from gpxpy.geo import calculate_uphill_downhill
 
+from .route_geometry import simplify_track
+
 
 @dataclass(frozen=True)
 class Route:
@@ -143,7 +145,7 @@ def overlapping_sessions(sessions):
     return overlaps
 
 
-def route_from_gpx(file, name):
+def route_and_track_from_gpx(file, name):
     gpx = gpxpy.parse(file)
     track_segments = [
         segment.points
@@ -166,4 +168,17 @@ def route_from_gpx(file, name):
         if all(point.elevation is not None for segment in segments for point in segment)
         else None
     )
-    return Route(gpx.name or name, distance, ascent, "GPX upload")
+    points = [
+        (point.latitude, point.longitude, point.elevation)
+        for segment in segments for point in segment
+    ]
+    continuous = all(
+        first[-1].distance_2d(second[0]) <= 100
+        for first, second in zip(segments, segments[1:])
+    )
+    track = simplify_track(points, distance) if continuous else []
+    return Route(gpx.name or name, distance, ascent, "GPX upload"), track
+
+
+def route_from_gpx(file, name):
+    return route_and_track_from_gpx(file, name)[0]

@@ -11,7 +11,9 @@ from streamlit.testing.v1 import AppTest
 from cycle_training_planner.recurring_climbs import TrackPoint
 from cycle_training_planner.route_card import (
     Timetable, badger_route_json, card_faces, card_html, default_stops, event_features, face_line_count,
+    recorded_route_track,
 )
+from cycle_training_planner.route_geometry import simplify_track
 from cycle_training_planner.route_card_settings import load_card_settings
 from cycle_training_planner.routes import waypoints_from_backup
 
@@ -153,12 +155,75 @@ def test_badger_export_orders_all_features_and_uses_elapsed_pace():
         "start", "climb", "info", "climb", "end",
     ]
     assert exported["features"][1]["dist_end"] == 11
+    assert exported["features"][1]["estimated_minutes"] == 3
     assert exported["features"][1]["elevation_start"] == 100
     assert exported["features"][1]["elevation_end"] == 150
     assert exported["features"][1]["gradient_max"] == "?"
     assert "elevation_start" not in exported["features"][3]
     assert exported["features"][2]["description"] == "30 min"
     assert "points" not in exported
+    assert "track" not in exported
+    assert exported["features"][2]["km"] == 20
+    assert exported["features"][2]["km_remaining"] == 20
+    assert "lat" not in exported["features"][2]
+
+
+def test_simplified_track_preserves_original_distance_and_fits_400km_export():
+    points = [(50 + index * 0.00018, -1.123456, 100.56) for index in range(20_001)]
+    track = simplify_track(points)
+    route = SimpleNamespace(name="Long route", distance_km=track[-1]["km"])
+    timetable = Timetable(datetime(2027, 5, 1, 8), [], route.distance_km, 20, 0)
+    data = badger_route_json(route, timetable, [], track)
+    assert track[0] == {"km": 0.0, "lat": 50.0, "lon": -1.12346, "ele": 100.6}
+    assert track[-1] == {"km": 400.302, "lat": 53.6, "lon": -1.12346, "ele": 100.6}
+    assert all(a["km"] < b["km"] for a, b in zip(track, track[1:]))
+    assert len(track) <= 1800
+    assert len(data.encode("utf-8")) < 150_000
+
+
+def test_badger_features_interpolate_coordinates_and_keep_explicit_waypoints():
+    track = [
+        {"km": 0.0, "lat": 53.0, "lon": -1.0},
+        {"km": 40.0, "lat": 53.4, "lon": -1.4},
+    ]
+    stops = [
+        {"km": 10, "label": "Cafe", "minutes": 10},
+        {"km": 20, "label": "Control", "minutes": 5, "lat": 54.000001, "lon": -2.000001},
+    ]
+    climbs = [{
+        "km": 30, "length_km": 2, "gain_m": 120, "gradient": 6,
+        "question": "Which road?", "closing_time": "17:00",
+    }]
+    timetable = Timetable(datetime(2027, 5, 1, 8), stops, 40, 20, 0, drink_breaks=False)
+    route = SimpleNamespace(name="Test", distance_km=40)
+    result = json.loads(badger_route_json(route, timetable, climbs, track))["routes"][0]
+    stop, control, climb = result["features"][1:-1]
+    assert result["track"] == track
+    assert (stop["lat"], stop["lon"], stop["km_remaining"]) == (53.1, -1.1, 30)
+    assert (control["lat"], control["lon"]) == (54.000001, -2.000001)
+    assert (climb["lat"], climb["lon"], climb["km"], climb["km_remaining"]) == (53.3, -1.3, 30, 10)
+    assert (climb["length_km"], climb["gain_m"], climb["avg_gradient_pct"]) == (2, 120, 6)
+    assert (climb["question"], climb["closing_time"]) == ("Which road?", "17:00")
+    assert (stop["question"], stop["closing_time"]) == ("", "")
+
+
+def test_recorded_track_uses_session_distances_and_rejects_gaps():
+    sessions = [
+        {"source_id": "1", "distance_km": 10.0, "start_ms": 1},
+        {"source_id": "2", "distance_km": 5.0, "start_ms": 2},
+    ]
+    first = recording(0)
+    second = [
+        tuple(TrackPoint(p.latitude + 10_000, p.longitude, p.elevation, p.time_ms, p.distance_m)
+              for p in chunk)
+        for chunk in recording(0)
+    ]
+    track = recorded_route_track({1: first, 2: second}, sessions)
+    assert track[0]["km"] == 0
+    assert track[-1]["km"] == 15
+    assert any(point["km"] == 10 for point in track)
+    with pytest.raises(ValueError, match="disconnected"):
+        recorded_route_track({1: first, 2: recording(0)}, sessions)
 
 
 def card_app(data_dir):
@@ -206,6 +271,33 @@ def test_route_download_uses_compact_badger_json(tmp_path):
     data = download_call.args[1]
     assert len(data.encode("utf-8")) < 1024
     assert json.loads(data)["routes"][0]["features"][0]["type"] == "start"
+
+
+def test_route_download_reads_bikecomputer_geometry_and_rejects_stale_distance(tmp_path):
+    from cycle_training_planner import dashboard
+
+    backup = tmp_path / "backup_routes.db"
+    make_waypoint_backup(backup)
+    with sqlite3.connect(backup) as db:
+        db.execute("CREATE TABLE route_points (_id INTEGER, route_id INTEGER, lat INTEGER, lon INTEGER)")
+        db.executemany("INSERT INTO route_points VALUES (?, 134, ?, ?)", [
+            (1, 53000000, -1000000), (2, 54079186, -1000000),
+        ])
+    with patch.object(dashboard.st, "download_button", wraps=dashboard.st.download_button) as download:
+        app = AppTest.from_function(waypoint_card_app, args=(str(tmp_path),), default_timeout=30).run()
+    assert not app.exception
+    data = next(call.args[1] for call in download.call_args_list if call.args[0] == "Download route data (JSON)")
+    route = json.loads(data)["routes"][0]
+    assert route["track"][-1] == {"km": 120.0, "lat": 54.07919, "lon": -1.0}
+    assert route["features"][1]["lat"] == pytest.approx(53.71946)
+
+    with sqlite3.connect(backup) as db:
+        db.execute("UPDATE route_points SET lat=53100000 WHERE _id=2")
+    with patch.object(dashboard.st, "download_button", wraps=dashboard.st.download_button) as download:
+        app.run()
+    assert any("no longer matches" in warning.value for warning in app.warning)
+    data = next(call.args[1] for call in download.call_args_list if call.args[0] == "Download route data (JSON)")
+    assert "track" not in json.loads(data)["routes"][0]
 
 
 def make_waypoint_backup(path):

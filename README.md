@@ -121,9 +121,23 @@ waypoint number. Editing the distance manually removes that location. Times use 
 listed stops and a five-minute drink break each hour. Download the HTML file,
 print at 100% (actual size), cut round it and, if it has two faces, fold down the
 middle. **Download route data (JSON)** produces a compact `audax_routes.json`
-for the audax-e-ink app: it contains the stops and climbs, but not their
-arrival times or the route line. Waypoint-based stops also include their
-coordinates and route distance remaining; the current device app does not use
+for the audax-e-ink app. Where GPS geometry is available, each route includes
+`track`: ordered points with cumulative `km`, `lat`, `lon`, and optional `ele`
+(metres). Points are spaced approximately 150 m apart, with a larger interval
+for long routes to limit the line to 1,800 points. Route and recorded-ride
+distances are scaled to the plan distance. Gaps in recorded rides or GPX
+segments over 100 m omit the line rather than inventing a connection.
+BikeComputer route geometry must still match the saved route distance within 5%.
+GPX geometry is saved with newly uploaded plans; re-upload a GPX to add it to
+an older plan. Summary-only routes export without a track.
+
+The existing `features` list retains the Badger fields. Stops and climbs also
+include `km`, `km_remaining`, `question` and `closing_time`; their `lat` and
+`lon` come from a saved waypoint or are interpolated on the simplified line.
+Coordinates are omitted if neither is available. Climbs include `length_km`,
+`gain_m`, `avg_gradient_pct` and `estimated_minutes` (the same moving-time
+estimate shown on the route card). Stop labels are exported as `info` features.
+The file does not include arrival times. The current device app does not use
 coordinates to track detours. Replacing a
 device's existing routes may leave old ride progress associated with the new
 route; back up the device's data first. The existing Badger app needs a

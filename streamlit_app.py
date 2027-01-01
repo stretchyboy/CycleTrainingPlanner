@@ -26,7 +26,7 @@ from cycle_training_planner.prediction import (
     DEFAULT_LUNCH_STOP_MINUTES, DEFAULT_SLOWDOWN_PERCENT,
 )
 from cycle_training_planner.routes import (
-    Route, Session, combine_sessions, overlapping_sessions, route_from_gpx,
+    Route, Session, combine_sessions, overlapping_sessions, route_and_track_from_gpx,
     routes_from_backup, sessions_from_backup,
 )
 from cycle_training_planner.sessions import recent_weekly_distance
@@ -351,7 +351,10 @@ with plan_tab:
         upload = st.file_uploader("Route GPX", type=["gpx"], key=f"gpx_{version}")
         if upload is not None:
             try:
-                route = route_from_gpx(upload, upload.name)
+                route, track = route_and_track_from_gpx(upload, upload.name)
+                route_data = {**asdict(route), "track": track}
+                if not track:
+                    st.warning("The GPX segments are disconnected, so no route line will be exported.")
             except (ValueError, gpxpy.gpx.GPXException) as exc:
                 st.error(f"Could not read the GPX route: {exc}")
     elif saved_route:

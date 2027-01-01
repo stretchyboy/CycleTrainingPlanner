@@ -4,7 +4,7 @@ import json
 import sqlite3
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 import streamlit as st
@@ -154,6 +154,62 @@ def test_gpx_route_and_missing_elevation():
     route = route_from_gpx(io.BytesIO(gpx), "upload.gpx")
     assert 1.0 < route.distance_km < 1.2
     assert route.ascent_m is None
+
+
+def test_disconnected_gpx_keeps_summary_but_omits_track():
+    from cycle_training_planner.routes import route_and_track_from_gpx
+
+    gpx = b"""<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+      <trk><trkseg><trkpt lat="53" lon="-1"/><trkpt lat="53.01" lon="-1"/></trkseg>
+      <trkseg><trkpt lat="54" lon="-1"/><trkpt lat="54.01" lon="-1"/></trkseg></trk></gpx>"""
+    route, track = route_and_track_from_gpx(io.BytesIO(gpx), "disconnected.gpx")
+    assert 2.0 < route.distance_km < 2.3
+    assert not track
+
+
+def test_invalid_saved_gpx_track_is_reported(tmp_path, settings, route):
+    route["track"] = [
+        {"km": 0.0, "lat": 53.0, "lon": -1.0},
+        {"km": 50.0, "lat": 91.0, "lon": -1.0},
+    ]
+    save_plan(tmp_path, settings["planName"], {"settings": settings, "route": route}, active=True)
+    with pytest.raises(ValueError, match="invalid route track"):
+        load_default_plan(tmp_path)
+
+
+def test_gpx_upload_track_survives_saving_and_is_exported(tmp_path, monkeypatch):
+    from cycle_training_planner.dashboard import _show_route_card
+    from types import SimpleNamespace
+
+    gpx = b"""<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+      <trk><trkseg><trkpt lat="53" lon="-1"><ele>100</ele></trkpt>
+      <trkpt lat="53.01" lon="-1"><ele>110</ele></trkpt></trkseg></trk></gpx>"""
+
+    def upload(*args, **kwargs):
+        if kwargs.get("key", "").startswith("gpx_"):
+            file = io.BytesIO(gpx)
+            file.name = "route.gpx"
+            return file
+        return None
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("CYCLE_PLANNER_PLANS_DIR", str(tmp_path / "plans"))
+    monkeypatch.setattr(st, "file_uploader", upload)
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30).run()
+    next(control for control in app.radio if control.label == "Route source").set_value("Upload route GPX").run()
+    next(button for button in app.button if button.label == "Generate plan").click().run()
+    next(button for button in app.button if button.label == "Set as active plan").click().run()
+    assert not app.exception
+    payload = load_default_plan(tmp_path / "plans")
+    track = payload["route"]["track"]
+    assert track[0] == {"km": 0.0, "lat": 53.0, "lon": -1.0, "ele": 100.0}
+    assert track[-1]["ele"] == 110.0
+    route = SimpleNamespace(**{key: payload["route"][key] for key in ("name", "distance_km", "ascent_m")})
+    prediction = SimpleNamespace(moving_speed_kph=15.0, speed_basis="recent sections")
+    with patch("cycle_training_planner.dashboard.st.download_button") as download:
+        _show_route_card(tmp_path, "event.yaml", payload, route, prediction)
+    export = next(call.args[1] for call in download.call_args_list if call.args[0] == "Download route data (JSON)")
+    assert json.loads(export)["routes"][0]["track"] == track
 
 
 def test_routes_backup_reads_distance_and_handles_missing_ascent(tmp_path):

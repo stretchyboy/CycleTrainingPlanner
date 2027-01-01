@@ -96,6 +96,26 @@ def _read_plan(path):
         or (route.get("source_id") is not None and not isinstance(route["source_id"], str))
     ):
         raise ValueError(f"{path.name} has an invalid route.")
+    if "track" in route:
+        track = route["track"]
+        if not isinstance(track, list) or route["source"] != "GPX upload" or len(track) == 1:
+            raise ValueError(f"{path.name} has an invalid route track.")
+        previous_km = -1.0
+        for point in track:
+            if (
+                not isinstance(point, dict)
+                or not {"km", "lat", "lon"} <= point.keys()
+                or any(type(point[key]) not in (int, float) or not isfinite(point[key])
+                       for key in ("km", "lat", "lon"))
+                or not previous_km <= point["km"] <= route["distance_km"] + 0.001
+                or not -90 <= point["lat"] <= 90
+                or not -180 <= point["lon"] <= 180
+                or ("ele" in point and (type(point["ele"]) not in (int, float) or not isfinite(point["ele"])))
+            ):
+                raise ValueError(f"{path.name} has an invalid route track.")
+            previous_km = point["km"]
+        if track and (track[0]["km"] != 0 or abs(track[-1]["km"] - route["distance_km"]) > 0.001):
+            raise ValueError(f"{path.name} has an invalid route track.")
     if "sessions" in route:
         sessions = route["sessions"]
         keys = {"name", "distance_km", "ascent_m", "source", "source_id", "start_ms", "elapsed_ms"}
